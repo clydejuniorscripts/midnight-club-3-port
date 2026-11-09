@@ -26,6 +26,10 @@ export default {
     if (p === "/lan" || p === "/roam") {
       const room = (url.searchParams.get("room") || "").slice(0, 64);
       if (!room) return new Response("room required", { status: 400 });
+      // Optional origin allowlist for production (set ALLOWED_ORIGINS in wrangler vars).
+      const allow = (env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
+      if (allow.length && !allow.includes(request.headers.get("Origin") || ""))
+        return new Response("origin not allowed", { status: 403 });
       return env.ROOM.get(env.ROOM.idFromName(room)).fetch(request);
     }
     if (p === "/players" || p === "/rooms")

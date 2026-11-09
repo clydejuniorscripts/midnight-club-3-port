@@ -28,6 +28,7 @@ MAX_FRAME = 64 * 1024      # bytes per message
 RATE_BYTES = 1_000_000     # per-socket bytes/sec ceiling (>> the ~24 KB/s expected)
 RATE_MSGS = 400            # per-socket messages/sec ceiling
 IDLE_SECS = 90             # drop a socket that sends nothing for this long
+ALLOWED_ORIGINS = set()    # empty = allow any (dev); --origins to restrict (prod)
 
 rooms = defaultdict(dict)  # room_id -> { ws: member }
 _players_cache = {"t": 0.0, "body": None}
@@ -53,6 +54,8 @@ async def ws_relay(request, kind):
     name = request.query.get("name", "").strip()[:24] or "player"
     if not room_id:
         return web.Response(status=400, text="room required")
+    if ALLOWED_ORIGINS and request.headers.get("Origin", "") not in ALLOWED_ORIGINS:
+        return web.Response(status=403, text="origin not allowed")
     room = rooms[room_id]
     if len(room) >= MAX_ROOM:
         return web.Response(status=409, text="room full")
@@ -149,6 +152,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8090)
+    ap.add_argument("--origins", default="", help="comma-separated allowed Origins (prod); empty = any")
     a = ap.parse_args()
+    if a.origins:
+        ALLOWED_ORIGINS.update(o.strip() for o in a.origins.split(",") if o.strip())
     print(f"mc3 relay on ws://{a.host}:{a.port}/lan?room=<id>  (and /roam, /players, /rooms)")
     web.run_app(make_app(), host=a.host, port=a.port, print=None)
