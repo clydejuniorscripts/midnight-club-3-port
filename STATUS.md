@@ -154,6 +154,20 @@ The relay-and-bridge backbone that lets players join each other is built and ver
   - **Ghost first:** read car position/rotation/velocity from guest memory, push ~20 Hz snapshots to `/roam`, draw other players as ghosts. Bypasses the NIC, XNet and DHCP entirely — the tractable first milestone.
   - **System Link:** emulate the NvNet NIC by polling its TX ring, injecting RX frames and raising its IRQ, so the title's own stack runs unmodified and raw Ethernet frames tunnel over `/lan`. Faithful "real lobbies and races," but a large build with DHCP/XNet unknowns.
 
+### System Link — the NvNet NIC model (in progress, `nvnet.c`)
+A device model beside the USB controller (`xboxrecomp/src/usb/nvnet.c`, built into `xbox_usb`), enabled with `RECOMP_NET_LINK=1`. It polls the NIC register aperture the way the NV2A busy-bit thread does (wasm can't trap MMIO), forwards transmitted frames to the relay (`web_net` rings), and will raise the NIC interrupt with the proven OHCI ISR-call pattern (`xbox_GetConnectedInterrupt` + a worker stack + `xbox_gil_isr_begin/end`).
+
+**Working so far:**
+- The game **boots with networking on** (`RECOMP_NET_LINK=1`) to the title screen and menus — no hang.
+- The title's forcedeth/NvNet driver **connects its NIC interrupt** (vector 0, ISR `0x0039E0FB`, in the driver's range).
+- The NIC poll thread **runs stably** (no crash), after two real addressing bugs were fixed:
+  - the NIC aperture is flat at `xbox_GetMemoryOffset() + 0xFEF00000` (offset `0x10000`), not a separate buffer (that one is Windows-only);
+  - wasm memory grows on demand, so the thread **waits until the heap covers the aperture** (0 → 512 MB → 4095 MB) before touching registers, via `emscripten_get_heap_size()`.
+
+**Current blocker (clear next step):** discovering the NIC's interrupt vector reads the connected-ISR table with a raw host pointer, which returns garbage for the KSEG (`0x80000000`-based) guest addresses the kernel stores. Fix: add a kernel helper that returns the vector whose ISR routine falls in a range, using the kernel's own (correctly translated) `BRIDGE_MEM32` — i.e. match on the routine at connect time rather than re-reading guest memory from the device thread.
+
+**Then, in order:** read the ring layout the driver programs (regs `0x100`/`0x104`/`0x108`) when the app opens a socket in the System Link menu → capture TX frames to the relay + raise the TX-done IRQ → inject RX frames + raise the RX IRQ → a DHCP responder so XNet setup completes → two instances discover each other and race. Each is its own verifiable step; this is a staged, multi-session build. Normal play is unaffected (the model is off unless `RECOMP_NET_LINK=1`).
+
 ## How to run
 - Build:
   ```
