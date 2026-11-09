@@ -1,0 +1,154 @@
+"""relay.py — multiplayer relay for the MC3 web port (local / testing build).
+
+A game-agnostic binary WebSocket forwarder. It knows nothing about Midnight Club;
+it just moves bytes between players in the same room. No game code and no game
+data ever touch it (PORT_PLAN.md s4).
+
+Endpoints
+  WS  /lan?room=<id>&name=<n>   System Link: forward each binary frame to the
+                               other members of the room (the game's own UDP
+                               lobby/race packets, tunnelled).
+  WS  /roam?room=<id>&name=<n>  Free-roam ghosts: same forwarding, used for the
+                               ~20 Hz car-position snapshots.
+  GET /players[?rooms=a,b]      { players, online, roam, full, queue, roamBusy,
+                               rooms: [{id,count,full,kind}] }  (cached ~1 s)
+  GET /rooms                    [{ id, count, full, kind }]
+  GET /                         health text
+
+Limits: 8 players/room (matches MC3 System Link), 64 KB/frame, per-socket rate
+cap. Anti-abuse is coarse on purpose — the relay can't see the game, so this is
+casual-grade (PORT_PLAN.md s4). Run:  python relay.py [--port 8099] [--host 0.0.0.0]
+"""
+import argparse, time, json
+from collections import defaultdict
+from aiohttp import web, WSMsgType
+
+MAX_ROOM = 8               # MC3 System Link caps at 8
+MAX_FRAME = 64 * 1024      # bytes per message
+RATE_BYTES = 1_000_000     # per-socket bytes/sec ceiling (>> the ~24 KB/s expected)
+RATE_MSGS = 400            # per-socket messages/sec ceiling
+IDLE_SECS = 90             # drop a socket that sends nothing for this long
+
+rooms = defaultdict(dict)  # room_id -> { ws: member }
+_players_cache = {"t": 0.0, "body": None}
+
+
+class Member:
+    __slots__ = ("name", "kind", "joined", "win_t", "win_bytes", "win_msgs", "last")
+    def __init__(self, name, kind):
+        now = time.monotonic()
+        self.name = name; self.kind = kind; self.joined = now
+        self.win_t = now; self.win_bytes = 0; self.win_msgs = 0; self.last = now
+
+    def allow(self, n):
+        now = time.monotonic()
+        if now - self.win_t >= 1.0:
+            self.win_t = now; self.win_bytes = 0; self.win_msgs = 0
+        self.win_bytes += n; self.win_msgs += 1; self.last = now
+        return self.win_bytes <= RATE_BYTES and self.win_msgs <= RATE_MSGS
+
+
+async def ws_relay(request, kind):
+    room_id = request.query.get("room", "").strip()[:64]
+    name = request.query.get("name", "").strip()[:24] or "player"
+    if not room_id:
+        return web.Response(status=400, text="room required")
+    room = rooms[room_id]
+    if len(room) >= MAX_ROOM:
+        return web.Response(status=409, text="room full")
+
+    ws = web.WebSocketResponse(max_msg_size=MAX_FRAME + 1024, heartbeat=30)
+    await ws.prepare(request)
+    me = Member(name, kind)
+    room[ws] = me
+    try:
+        async for msg in ws:
+            if msg.type == WSMsgType.BINARY:
+                data = msg.data
+                if len(data) > MAX_FRAME:
+                    continue
+                if not me.allow(len(data)):
+                    continue  # over the rate cap: drop this frame
+                for peer, _m in list(room.items()):
+                    if peer is ws or peer.closed:
+                        continue
+                    try:
+                        await peer.send_bytes(data)
+                    except Exception:
+                        pass
+            elif msg.type == WSMsgType.TEXT and msg.data == "ping":
+                await ws.send_str("pong")
+            elif msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
+                break
+    finally:
+        room.pop(ws, None)
+        if not room:
+            rooms.pop(room_id, None)
+    return ws
+
+
+async def lan(request):  return await ws_relay(request, "lan")
+async def roam(request): return await ws_relay(request, "roam")
+
+
+def _counts():
+    total = sum(len(r) for r in rooms.values())
+    roam_players = sum(len(r) for r in rooms.values()
+                       if any(m.kind == "roam" for m in r.values()))
+    rlist = [{"id": rid, "count": len(r), "full": len(r) >= MAX_ROOM,
+              "kind": next(iter(r.values())).kind if r else "lan"}
+             for rid, r in rooms.items()]
+    return {
+        "players": total,
+        "online": total,
+        "roam": roam_players,
+        "full": sum(1 for r in rooms.values() if len(r) >= MAX_ROOM),
+        "queue": 0,
+        "roamBusy": roam_players >= MAX_ROOM,
+        "rooms": rlist,
+    }
+
+
+async def players(request):
+    now = time.monotonic()
+    if _players_cache["body"] is None or now - _players_cache["t"] > 1.0:
+        _players_cache["body"] = _counts(); _players_cache["t"] = now
+    body = dict(_players_cache["body"])
+    want = request.query.get("rooms")
+    if want:
+        ids = set(want.split(","))
+        body = dict(body)
+        body["rooms"] = [r for r in body["rooms"] if r["id"] in ids]
+    return web.json_response(body, headers={"Access-Control-Allow-Origin": "*",
+                                            "Cache-Control": "no-store"})
+
+
+async def rooms_list(request):
+    return web.json_response(
+        [{"id": rid, "count": len(r), "full": len(r) >= MAX_ROOM,
+          "kind": next(iter(r.values())).kind if r else "lan"} for rid, r in rooms.items()],
+        headers={"Access-Control-Allow-Origin": "*"})
+
+
+async def health(request):
+    c = _counts()
+    return web.Response(text=f"mc3 relay ok — {c['players']} players in {len(rooms)} rooms\n")
+
+
+def make_app():
+    app = web.Application()
+    app.router.add_get("/", health)
+    app.router.add_get("/lan", lan)
+    app.router.add_get("/roam", roam)
+    app.router.add_get("/players", players)
+    app.router.add_get("/rooms", rooms_list)
+    return app
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8090)
+    a = ap.parse_args()
+    print(f"mc3 relay on ws://{a.host}:{a.port}/lan?room=<id>  (and /roam, /players, /rooms)")
+    web.run_app(make_app(), host=a.host, port=a.port, print=None)

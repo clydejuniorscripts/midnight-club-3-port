@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MC3 Web</title>
+<style>
+  :root { --bg:#0b0b0d; --fg:#e8e6e1; --dim:#8b877f; --amber:#f2a33a; --panel:#141417; }
+  html,body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui,sans-serif; }
+  header { display:flex; gap:12px; align-items:center; padding:10px 16px; border-bottom:1px solid #222; }
+  header b { letter-spacing:.08em; }
+  #status { color:var(--amber); font-variant-numeric:tabular-nums; }
+  main { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; padding:12px 16px; }
+  #stage { position:relative; width:100%; max-width:1280px; aspect-ratio:16/9; background:#000; margin:0 auto; }
+  /* !important: the GL thread sets the canvas's own size (1280x720), which
+     must not override the page's layout, or narrow windows crop the picture. */
+  canvas { width:100% !important; height:100% !important; display:block; outline:none; }
+  #go { position:absolute; left:0; right:0; top:42%; margin:auto; width:200px; height:56px; font:600 18px system-ui;
+        background:var(--amber); color:#111; border:0; border-radius:6px; cursor:pointer; }
+  #go[hidden] { display:none; }
+  #disc { position:absolute; left:0; right:0; bottom:8%; margin:auto; width:min(560px, calc(100% - 32px));
+          text-align:center; color:var(--fg); }
+  #disc p { margin:6px 0; }
+  #discmsg { color:var(--dim); }
+  #disc .pick { display:inline-block; margin-top:6px; padding:10px 16px; border:1px solid var(--amber); color:var(--amber);
+                border-radius:6px; cursor:pointer; font-weight:600; }
+  #disc .pick input { display:none; }
+  #disc a { color:var(--amber); cursor:pointer; }
+  #discbar { width:100%; height:10px; accent-color:var(--amber); }
+  #discstep { color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+  #keys { max-width:1280px; margin:0 auto; width:100%; color:var(--dim); font-size:13px; }
+  #log { max-width:1280px; margin:0 auto; width:100%; height:240px; overflow:auto; background:var(--panel);
+         color:#cfcac0; font:12px/1.35 ui-monospace,Consolas,monospace; padding:8px; box-sizing:border-box;
+         white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<header><b>MIDNIGHT CLUB 3 · WEB</b><span id="status">ready</span></header>
+<main>
+  <div id="stage">
+    <canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+    <button id="go" hidden>Play</button>
+    <div id="disc">
+      <p id="discmsg">Looking for your disc…</p>
+      <label class="pick" id="pick" hidden>Choose your disc image (.iso)<input type="file" id="iso" accept=".iso,.xiso,.img,.bin"></label>
+      <p id="discalt"></p>
+      <progress id="discbar" max="1" value="0" hidden></progress>
+      <p id="discstep"></p>
+    </div>
+  </div>
+  <div id="keys">Keys: ←/→ steer · ↑ gas · ↓ brake · A or Space = A · B · X · Y · Enter = Start · Backspace = Back · Q = White · E = Black · or plug in a controller</div>
+  <div id="netbar" style="max-width:1280px;margin:0 auto;width:100%;display:flex;gap:8px;align-items:center;color:var(--dim);font-size:13px;">
+    <span>Play together:</span>
+    <input id="netroom" placeholder="room code" style="width:120px;background:var(--panel);color:var(--fg);border:1px solid #333;border-radius:4px;padding:4px 6px;">
+    <button id="netjoin" style="background:none;border:1px solid var(--amber);color:var(--amber);border-radius:4px;padding:4px 10px;cursor:pointer;">Join room</button>
+    <span id="netstatus">offline</span>
+  </div>
+  <div id="log"></div>
+</main>
+<script>
+  const logEl = document.getElementById('log');
+  const statusEl = document.getElementById('status');
+  let lines = [];
+  // Per-call traces (every kernel call, read, heap block, idle GPU poll) would
+  // push everything useful out of the panel; ?LOG=all keeps them.
+  const NOISE = /^\s*\[KERNEL\] (#\d+|→ returned 0x00000000)|^\s*\[READ\]|^\s*\[HEAP\]|DMA_PUT = (0x[0-9A-F]+)\s+DMA_GET = \1|^\s*\[\s*\d+\] [A-Z.$]|Mirror \d+: FAILED/;
+  const logAll = new URLSearchParams(location.search).get('LOG') === 'all';
+  // The whole history stays in window.mc3log (for diagnosis); the panel shows
+  // the last 400 lines, redrawn at most 4 times a second.
+  window.mc3log = lines;
+  let paintPending = false;
+  function paint() {
+    paintPending = false;
+    logEl.textContent = lines.slice(-400).join('\n');
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+  function log(t) {
+    if (!logAll && NOISE.test(t)) return;
+    lines.push(t);
+    if (lines.length > 60000) lines.splice(0, 20000);
+    if (!paintPending) { paintPending = true; setTimeout(paint, 250); }
+  }
+  // ?KEY=VALUE&... become the game's environment (MC3_*, RECOMP_* settings).
+  const envFromUrl = {};
+  for (const [k, v] of new URLSearchParams(location.search)) if (/^[A-Z0-9_]+$/.test(k) && k !== 'KEYS') envFromUrl[k] = v;
+  window.Module = {
+    preRun: [() => { for (const k in envFromUrl) ENV[k] = envFromUrl[k]; }],
+    canvas: document.getElementById('canvas'),
+    print: t => log(t),
+    printErr: t => log(t),
+    setStatus: t => { if (t) statusEl.textContent = t; },
+    onAbort: w => { statusEl.textContent = 'stopped: ' + w; log('ABORT: ' + w); },
+  };
+  window.onerror = (m, s, l, c, e) => log('ERROR: ' + m + (e && e.stack ? '\n' + e.stack : ''));
+  window.addEventListener('unhandledrejection', ev => log('REJECT: ' + (ev.reason && ev.reason.stack || ev.reason)));
+  // ── Input ────────────────────────────────────────────────────────────
+  // PC keyboard: the same layout as the streaming site's Controls panel
+  // (its DEFKEYS; a rebinding saved there under localStorage 'mc3.keys'
+  // is used too when this page shares its origin):
+  //   W gas (Enter too) · S brake · A/D steer · Space = A (handbrake)
+  //   C = Y (camera) · B = B · Q = LB/White · E = RB/Black · R = radio (d-pad →)
+  //   P = Start (pause) · Backspace = Back · arrows = d-pad (menus)
+  // The keys make an Xbox pad here in the page, sent to the game on port 1
+  // with any controller on that port (both count, as two hands on one pad).
+  const DEFKEYS = { accel:'KeyW', brake:'KeyS', left:'KeyA', right:'KeyD', hand:'Space', cam:'KeyC',
+                    radio:'KeyR', pause:'KeyP', back:'Backspace', bbtn:'KeyB', lb:'KeyQ', rb:'KeyE' };
+  let KEYS = DEFKEYS;
+  // A rebinding: ?KEYS=<JSON> from the site (same shape as DEFKEYS) wins over
+  // this origin's localStorage 'mc3.keys'. Only the 12 known actions, string codes.
+  function pickKeys(s) {
+    if (!s || typeof s !== 'object') return null;
+    const k = {};
+    for (const a of Object.keys(DEFKEYS)) if (typeof s[a] === 'string' && s[a]) k[a] = s[a];
+    return Object.assign({}, DEFKEYS, k);
+  }
+  try {
+    const q = new URLSearchParams(location.search).get('KEYS');
+    KEYS = (q && pickKeys(JSON.parse(q))) || pickKeys(JSON.parse(localStorage.getItem('mc3.keys') || 'null')) || DEFKEYS;
+  } catch (_) {
+    try { KEYS = pickKeys(JSON.parse(localStorage.getItem('mc3.keys') || 'null')) || DEFKEYS; } catch (__) { KEYS = DEFKEYS; }
+  }
+  const keyName = c => ({ Space:'Space', Backspace:'Backspace', Enter:'Enter', ArrowUp:'↑', ArrowDown:'↓', ArrowLeft:'←', ArrowRight:'→' })[c] || String(c).replace(/^(Key|Digit|Numpad)/, '');
+  const held = {};
+  let running = false;
+  // The game's functions can be called only once its runtime is up (earlier, an assertion aborts it).
+  const ready = () => typeof runtimeInitialized !== 'undefined' && runtimeInitialized === true;
+  const GAME_KEYS = new Set([...Object.values(KEYS), 'Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+  addEventListener('keydown', e => { if (!running) return; held[e.code] = true; if (GAME_KEYS.has(e.code)) e.preventDefault(); });
+  addEventListener('keyup', e => { held[e.code] = false; });
+  addEventListener('blur', () => { for (const c in held) held[c] = false; });
+
+  const B = { UP: 0x1, DOWN: 0x2, LEFT: 0x4, RIGHT: 0x8, START: 0x10, BACK: 0x20, LTHUMB: 0x40, RTHUMB: 0x80 };
+  const v8 = b => b ? Math.round((b.value || (b.pressed ? 1 : 0)) * 255) : 0;
+  const ax = (v, inv) => { v = Math.abs(v) < 0.12 ? 0 : v; v = inv ? -v : v; return Math.max(-32768, Math.min(32767, Math.round(v * 32767))); };
+  function keyboardPad() {
+    const k = a => !!held[KEYS[a]], d = c => !!held[c];
+    let w = 0;
+    if (d('ArrowUp')) w |= B.UP;   if (d('ArrowDown')) w |= B.DOWN;
+    if (d('ArrowLeft')) w |= B.LEFT; if (d('ArrowRight') || k('radio')) w |= B.RIGHT;
+    if (k('pause')) w |= B.START;  if (k('back')) w |= B.BACK;
+    // [buttons, A, B, X, Y, Black, White, LT, RT, LX, LY, RX, RY]
+    return [w, k('hand') ? 255 : 0, k('bbtn') ? 255 : 0, 0, k('cam') ? 255 : 0,
+            k('rb') ? 255 : 0, k('lb') ? 255 : 0, k('brake') ? 255 : 0, (k('accel') || d('Enter')) ? 255 : 0,
+            ((k('right') ? 1 : 0) - (k('left') ? 1 : 0)) * 32767, 0, 0, 0];
+  }
+  // A controller: the Gamepad API's standard layout -> an Xbox pad (LB = White, RB = Black).
+  function controllerPad(p) {
+    const b = p.buttons, a = p.axes;
+    let w = 0;
+    if (b[12]?.pressed) w |= B.UP;    if (b[13]?.pressed) w |= B.DOWN;
+    if (b[14]?.pressed) w |= B.LEFT;  if (b[15]?.pressed) w |= B.RIGHT;
+    if (b[9]?.pressed)  w |= B.START; if (b[8]?.pressed)  w |= B.BACK;
+    if (b[10]?.pressed) w |= B.LTHUMB; if (b[11]?.pressed) w |= B.RTHUMB;
+    return [w, v8(b[0]), v8(b[1]), v8(b[2]), v8(b[3]), v8(b[5]), v8(b[4]), v8(b[6]), v8(b[7]),
+            ax(a[0] || 0), ax(a[1] || 0, true), ax(a[2] || 0), ax(a[3] || 0, true)];
+  }
+  function merge(x, y) {      // buttons OR'd, analog the larger, sticks the one pushed further
+    return x.map((v, i) => i === 0 ? (v | y[0]) : i <= 8 ? Math.max(v, y[i]) : (Math.abs(y[i]) > Math.abs(v) ? y[i] : v));
+  }
+  function pollPads() {
+    if (running && ready()) {
+      const pads = navigator.getGamepads ? [...navigator.getGamepads()] : [];
+      for (let port = 0; port < 4; port++) {
+        const p = pads.find(g => g && g.index === port);
+        let s = p ? controllerPad(p) : null;
+        if (port === 0) s = s ? merge(keyboardPad(), s) : keyboardPad();
+        if (s) Module._web_pad_set(port, ...s);
+      }
+    }
+    requestAnimationFrame(pollPads);
+  }
+  requestAnimationFrame(pollPads);
+  addEventListener('gamepadconnected', e => log('[PAD] ' + e.gamepad.id + ' on port ' + (e.gamepad.index + 1)));
+  document.getElementById('keys').textContent =
+    `Keys: ${keyName(KEYS.accel)} gas · ${keyName(KEYS.brake)} brake · ${keyName(KEYS.left)}/${keyName(KEYS.right)} steer · ` +
+    `${keyName(KEYS.hand)} handbrake / A · ${keyName(KEYS.cam)} camera / Y · ${keyName(KEYS.bbtn)} = B · ` +
+    `${keyName(KEYS.lb)}/${keyName(KEYS.rb)} White/Black · ${keyName(KEYS.radio)} radio · ${keyName(KEYS.pause)} pause / Start · ` +
+    `${keyName(KEYS.back)} back · arrows = menus · or plug in a controller`;
+
+  // ── Sound ────────────────────────────────────────────────────────────
+  // The game writes 48 kHz s16 stereo frames into a ring in its shared
+  // memory (header: [0] written, [1] read, [2] capacity, [3] underruns);
+  // this worklet plays them. The context is made in the Play click, since
+  // browsers allow sound only after a user gesture.
+  const WORKLET = `
+    class Mc3Out extends AudioWorkletProcessor {
+      constructor() {
+        super();
+        this.h = null; this.d = null;
+        this.port.onmessage = (e) => {
+          const { buffer, ptr } = e.data;
+          this.h = new Uint32Array(buffer, ptr, 4);
+          this.d = new Int16Array(buffer, ptr + 16, Atomics.load(this.h, 2) * 2);
+        };
+      }
+      process(inputs, outputs) {
+        const L = outputs[0][0], R = outputs[0][1] || outputs[0][0];
+        if (!this.h) { L.fill(0); if (R !== L) R.fill(0); return true; }
+        const cap = Atomics.load(this.h, 2), mask = cap - 1;
+        let r = Atomics.load(this.h, 1);
+        const avail = (Atomics.load(this.h, 0) - r) >>> 0;
+        const n = Math.min(avail, L.length);
+        for (let i = 0; i < n; i++, r++) {
+          const k = (r & mask) * 2;
+          L[i] = this.d[k] / 32768; R[i] = this.d[k + 1] / 32768;
+        }
+        for (let i = n; i < L.length; i++) { L[i] = 0; R[i] = 0; }
+        if (n < L.length && avail === 0) Atomics.add(this.h, 3, 1);
+        Atomics.store(this.h, 1, r >>> 0);
+        return true;
+      }
+    }
+    registerProcessor('mc3-out', Mc3Out);`;
+  async function startSound() {
+    let ctx;
+    try { ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' }); }
+    catch (e) { log('[SOUND] no AudioContext: ' + e); return; }
+    try {
+      await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' })));
+    } catch (e) { log('[SOUND] worklet failed: ' + e); return; }
+    const node = new AudioWorkletNode(ctx, 'mc3-out', { numberOfInputs: 0, outputChannelCount: [2] });
+    node.connect(ctx.destination);
+    window.mc3audio = ctx;
+    // Hand the ring over once the game has opened its output.
+    for (let i = 0; i < 600; i++) {
+      const ptr = ready() ? Module._web_audio_ring() >>> 0 : 0;
+      if (ptr && typeof wasmMemory !== 'undefined') {
+        node.port.postMessage({ buffer: wasmMemory.buffer, ptr });
+        log('[SOUND] playing at ' + ctx.sampleRate + ' Hz');
+        return;
+      }
+      await new Promise(r => setTimeout(r, 250));
+    }
+    log('[SOUND] the game never opened its sound output');
+  }
+  // A context the browser suspended (tab switch, autoplay rules) resumes at the next key or click.
+  addEventListener('pointerdown', () => window.mc3audio && window.mc3audio.resume());
+  addEventListener('keydown', () => window.mc3audio && window.mc3audio.state !== 'running' && window.mc3audio.resume());
+
+  // ── Your disc ────────────────────────────────────────────────────────
+  // The game runs from the player's own disc image, copied once into this
+  // browser's private storage (OPFS mc3/game/...) by disc/disc-import.js;
+  // mc3/disc.json, written last, says the copy is complete and is MC3: DUB
+  // Edition (USA). Nothing of the disc is ever uploaded. On a development
+  // server that has an extracted disc (/game/...), that copy can be used
+  // instead.
+  const MC3_TITLE = '0x54540079';
+  const MC3_SHA = 'd9db63bb99dc04fd2826886ffc1af2fd76886b268ab6f9395d6164c3ed676c82';
+  const $ = id => document.getElementById(id);
+  let discMode = null;                     // 'opfs' | 'http': the game's WEB_DISC
+  const gb = n => (n / 1e9).toFixed(1) + ' GB';
+  async function opfsMc3(create) {
+    const root = await navigator.storage.getDirectory();
+    return root.getDirectoryHandle('mc3', { create });
+  }
+  async function importedDisc() {
+    try {
+      const fh = await (await opfsMc3(false)).getFileHandle('disc.json');
+      const d = JSON.parse(await (await fh.getFile()).text());
+      return d.titleId === MC3_TITLE && d.xbeSha256 === MC3_SHA ? d : null;
+    } catch (_) { return null; }
+  }
+  async function devGameOnServer() {
+    try { return (await fetch('game/default.xbe', { method: 'HEAD' })).ok; } catch (_) { return false; }
+  }
+  function readyToPlay(mode, msg) {
+    discMode = mode;
+    $('discmsg').textContent = msg;
+    $('pick').hidden = true;
+    $('go').hidden = false;
+  }
+  const q0 = new URLSearchParams(location.search);
+  async function setupDisc() {
+    $('go').hidden = true;
+    $('discbar').hidden = true;
+    $('discstep').textContent = '';
+    $('discalt').textContent = '';
+    if (!navigator.storage || !navigator.storage.getDirectory) {
+      $('discmsg').textContent = 'This browser has no private file storage (OPFS); use a current Chrome, Edge or Firefox.';
+      return;
+    }
+    const d = await importedDisc();
+    if (d) {
+      readyToPlay('opfs', 'Your disc: Midnight Club 3: DUB Edition (USA), ' + d.files + ' files, ' + gb(d.bytes) +
+                  ', imported ' + new Date(d.importedAt).toLocaleDateString() + '.');
+      const again = document.createElement('a');
+      again.textContent = 'Import a disc again';
+      again.onclick = () => { $('go').hidden = true; $('pick').hidden = false; again.remove();
+                              $('discmsg').textContent = 'Choose your disc image to replace the imported copy.'; };
+      $('discalt').appendChild(again);
+      return;
+    }
+    // On this computer (localhost), the server's own extracted disc is used
+    // directly: no picker. The server answers /game only to this computer.
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+    if (local && q0.get('DEVISO') !== '1' && await devGameOnServer()) {
+      readyToPlay('http', 'Your disc, on this computer.');
+      return;
+    }
+    $('discmsg').textContent = 'Play from your own Midnight Club 3: DUB Edition (USA) disc image. It is copied once into this ' +
+                               "browser's private storage (about 3.6 GB) and never leaves this computer.";
+    $('pick').hidden = false;
+    const q = new URLSearchParams(location.search);
+    if (q.get('DEVISO') === '1') {
+      const t = document.createElement('a');
+      t.textContent = "Test: import the dev server's disc image";
+      t.onclick = () => runImport({ url: new URL('dev/disc.iso', location.href).href }, 0);  // absolute: the worker lives in disc/
+      $('discalt').appendChild(t);
+    }
+    if (await devGameOnServer()) {
+      const h = document.createElement('a');
+      h.textContent = "Development: play the server's extracted copy instead";
+      h.onclick = () => readyToPlay('http', "Development: the server's extracted copy.");
+      if ($('discalt').firstChild) $('discalt').appendChild(document.createTextNode(' · '));
+      $('discalt').appendChild(h);
+    }
+  }
+  async function runImport(src, size) {
+    $('pick').hidden = true;
+    $('go').hidden = true;
+    $('discalt').textContent = '';
+    try {
+      const est = await navigator.storage.estimate();
+      const free = (est.quota || 0) - (est.usage || 0);
+      if (size && free < size * 0.6)
+        $('discstep').textContent = 'Warning: this browser may not have room (' + gb(free) + ' free for this site).';
+      // An interrupted import must not leave an old "complete" marker behind.
+      await (await opfsMc3(true)).removeEntry('disc.json').catch(() => {});
+    } catch (_) {}
+    $('discmsg').textContent = 'Copying your disc into browser storage…';
+    $('discbar').hidden = false;
+    const w = new Worker('disc/disc-import.js', { type: 'module' });
+    w.onmessage = e => {
+      const m = e.data;
+      if (m.type === 'progress') {
+        $('discbar').max = m.total || 1;
+        $('discbar').value = m.done || 0;
+        $('discstep').textContent = (m.phase === 'copy' ? gb(m.done) + ' of ' + gb(m.total) + ' · ' : '') + (m.path || '');
+      } else if (m.type === 'done') {
+        w.terminate();
+        log('[DISC] imported ' + m.files + ' files, ' + gb(m.bytes) + ': ' + m.title.name + ' (' + m.title.id + ')');
+        setupDisc();
+      } else if (m.type === 'error') {
+        w.terminate();
+        log('[DISC] ' + m.message);
+        $('discbar').hidden = true;
+        $('discmsg').textContent = m.message;
+        $('discstep').textContent = '';
+        $('pick').hidden = false;
+      }
+    };
+    w.onerror = ev => { log('[DISC] worker: ' + ev.message); $('discmsg').textContent = 'The importer failed: ' + ev.message; $('pick').hidden = false; };
+    w.postMessage(Object.assign({ type: 'import' }, src));
+  }
+  $('iso').onchange = () => { const f = $('iso').files[0]; if (f) runImport({ file: f }, f.size); };
+  setupDisc();
+
+  // ── Play together (the relay bridge) ─────────────────────────────────
+  // A room is a virtual LAN on the relay (/relay). The bridge drains the
+  // game's TX ring to the relay and writes arriving frames into its RX ring,
+  // both in the game's shared memory (mapped once the game is running). The
+  // guest network layer that fills/drains those rings is the next piece; for
+  // now Module._web_net_test_send / _recv stand in, so two tabs in one room
+  // can prove the path. Override the relay with ?RELAY=ws://host:port/relay.
+  window.mc3net = (function () {
+    // The relay is relay.py (PORT_PLAN s4), a separate hostable service: WS
+    // /lan?room=<id> forwards each binary frame to the other players in the
+    // room. Default to it on :8090; ?RELAY=ws://host:port overrides.
+    const RELAY = new URLSearchParams(location.search).get('RELAY')
+                  || ('ws://' + location.hostname + ':8090');
+    const HTTP = RELAY.replace(/^ws/, 'http');
+    let ws = null, room = null, count = 0, pollTimer = null;
+    let u32 = null, u8 = null, tx = null, rx = null, pump = null;
+    const listeners = [];
+    function status() {
+      const el = document.getElementById('netstatus');
+      if (el) el.textContent = !ws ? 'offline'
+        : ws.readyState === 1 ? (room ? ('in room "' + room + '" · ' + count + ' player' + (count === 1 ? '' : 's')) : 'connected')
+        : ws.readyState === 0 ? 'connecting…' : 'disconnected';
+    }
+    function maps() {
+      if (tx) return true;
+      if (typeof Module === 'undefined' || !Module._web_net_tx_ring || typeof wasmMemory === 'undefined') return false;
+      const txb = Module._web_net_tx_ring() >>> 0, rxb = Module._web_net_rx_ring() >>> 0;
+      if (!txb || !rxb) return false;
+      u32 = new Uint32Array(wasmMemory.buffer); u8 = new Uint8Array(wasmMemory.buffer);
+      tx = { base: txb, cap: u32[(txb >> 2) + 2] }; rx = { base: rxb, cap: u32[(rxb >> 2) + 2] };
+      return true;
+    }
+    function rd(R, at, n) { const off = at & (R.cap - 1), b = R.base + 16, out = new Uint8Array(n), f = Math.min(R.cap - off, n); out.set(u8.subarray(b + off, b + off + f)); if (n > f) out.set(u8.subarray(b, b + (n - f)), f); return out; }
+    function wrt(R, at, bytes) { const off = at & (R.cap - 1), b = R.base + 16, f = Math.min(R.cap - off, bytes.length); u8.set(bytes.subarray(0, f), b + off); if (bytes.length > f) u8.set(bytes.subarray(f), b); }
+    function drainTx() {
+      if (!tx) return;
+      const wI = tx.base >> 2, rI = (tx.base >> 2) + 1;
+      let w = Atomics.load(u32, wI), r = Atomics.load(u32, rI);
+      while (((w - r) >>> 0) >= 2) {
+        const h = rd(tx, r, 2), len = h[0] | (h[1] << 8);
+        if (((w - r) >>> 0) < 2 + len) break;
+        const pay = rd(tx, r + 2, len);
+        if (ws && ws.readyState === 1) ws.send(pay);
+        r = (r + 2 + len) >>> 0; Atomics.store(u32, rI, r);
+      }
+    }
+    function pushRx(bytes) {
+      if (!rx) return;
+      const n = bytes.length; if (!n || n > 0xFFFF) return;
+      const wI = rx.base >> 2, rI = (rx.base >> 2) + 1;
+      let w = Atomics.load(u32, wI), r = Atomics.load(u32, rI);
+      if ((rx.cap - ((w - r) >>> 0)) < n + 2) return;
+      wrt(rx, w, new Uint8Array([n & 0xFF, (n >> 8) & 0xFF])); wrt(rx, w + 2, bytes);
+      Atomics.store(u32, wI, (w + 2 + n) >>> 0);
+    }
+    function onBinary(data) { const bytes = new Uint8Array(data); for (const cb of listeners) { try { cb(bytes); } catch (_) {} } if (maps()) pushRx(bytes); }
+    function openWs() {
+      ws = new WebSocket(RELAY + '/lan?room=' + encodeURIComponent(room)); ws.binaryType = 'arraybuffer';
+      ws.onopen = () => { count = count || 1; log('[NET] joined room "' + room + '"'); status(); };
+      ws.onclose = () => { status(); };
+      ws.onerror = () => { log('[NET] relay connection error (' + RELAY + ')'); status(); };
+      ws.onmessage = e => { if (typeof e.data !== 'string') onBinary(e.data); };   // 'pong' heartbeats ignored
+    }
+    async function pollCount() {
+      if (!room) return;
+      try {
+        const b = await (await fetch(HTTP + '/players?rooms=' + encodeURIComponent(room), { cache: 'no-store' })).json();
+        const r = (b.rooms || []).find(x => x.id === room);
+        count = r ? r.count : (ws && ws.readyState === 1 ? 1 : 0); status();
+      } catch (_) {}
+    }
+    function startPump() { if (!pump) pump = setInterval(() => { if (tx || maps()) drainTx(); }, 5); }
+    return {
+      join(code) { room = String(code || 'mc3'); if (ws && ws.readyState <= 1) { try { ws.close(); } catch (_) {} } openWs();
+                   if (pollTimer) clearInterval(pollTimer); pollTimer = setInterval(pollCount, 2000); pollCount();
+                   try { if (Module && Module._web_net_set_up) Module._web_net_set_up(1); } catch (_) {} startPump(); status(); },
+      send(bytes) { if (ws && ws.readyState === 1) ws.send(bytes); },   // raw, for the transport test
+      onFrame(cb) { listeners.push(cb); },
+      status, get count() { return count; }, get room() { return room; }, _maps: maps
+    };
+  })();
+  document.getElementById('netjoin').onclick = () => mc3net.join(document.getElementById('netroom').value.trim() || 'mc3');
+  { const r = new URLSearchParams(location.search).get('ROOM'); if (r) { document.getElementById('netroom').value = r; mc3net.join(r); } }
+
+  document.getElementById('go').onclick = () => {
+    if (!discMode) return;
+    running = true;
+    document.getElementById('go').remove();
+    document.getElementById('disc').remove();
+    envFromUrl.WEB_DISC = envFromUrl.WEB_DISC || discMode;
+    if (!self.crossOriginIsolated) { log('Not cross-origin isolated: threads unavailable.'); return; }
+    startSound();
+    statusEl.textContent = 'loading…';
+    const s = document.createElement('script');
+    s.src = 'mcdub3.js';
+    document.body.appendChild(s);
+    document.getElementById('canvas').focus();
+  };
+</script>
+</body>
+</html>
