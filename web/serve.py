@@ -11,9 +11,20 @@
 
 Every response is cross-origin isolated (COOP/COEP), which SharedArrayBuffer
 and so the game's threads need.
+
+Public: the page, the build (mcdub3.js/.wasm), the disc importer and the minimap
+PNGs are served to everyone so anyone can hit Play and run the game with their
+own disc. The owner's extracted disc under /game and /dev/disc.iso is served ONLY
+to this computer (never through the Cloudflare tunnel) — players bring their own.
 """
 import argparse, pathlib, mimetypes
 from aiohttp import web
+
+# --- access: the game itself is public; only the owner's disc bytes are held back.
+# A request that came in through the Cloudflare tunnel carries Cf-Connecting-Ip /
+# Cf-Ray; those never get the local disc files. Everything else is open. ---
+def via_tunnel(request):
+    return bool(request.headers.get("Cf-Connecting-Ip") or request.headers.get("Cf-Ray"))
 
 # The multiplayer relay is a separate, hostable service (relay/relay.py, the
 # NFSU2 session's build): WS /lan?room=<id> forwards frames between players.
@@ -49,13 +60,11 @@ async def build_file(request):
         raise web.HTTPNotFound()
     return web.FileResponse(p)
 
-LOCAL = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
-
 def local_only(request):
-    """The disc's bytes go only to this computer: the server never hands the
-    game's data to anyone else, on the network or the internet."""
-    if request.remote not in LOCAL:
-        raise web.HTTPForbidden(text="The game's files are served only to this computer.")
+    """The disc's bytes stay on the host computer: never served through the
+    tunnel. Players coming in over the internet import their own disc instead."""
+    if via_tunnel(request):
+        raise web.HTTPForbidden(text="The game's disc files are served only on the host computer; bring your own disc.")
 
 async def game_file(request):
     local_only(request)
@@ -66,6 +75,13 @@ async def game_file(request):
     resp = web.FileResponse(p, chunk_size=1 << 20)
     resp.headers["Accept-Ranges"] = "bytes"
     return resp
+
+async def web_png(request):
+    # the extracted minimap images (hudmap_sd.png etc.), served from web/
+    p = repo / "web" / request.match_info["name"]
+    if not p.is_file():
+        raise web.HTTPNotFound()
+    return web.FileResponse(p)
 
 async def disc_file(request):
     name = request.match_info["name"]
@@ -86,6 +102,7 @@ async def dev_iso(request):
 
 app = web.Application(middlewares=[isolate])
 app.router.add_get("/", index)
+app.router.add_get("/{name:hudmap[A-Za-z0-9_]*\\.png}", web_png)
 app.router.add_get("/disc/{name:[a-z-]+\\.js}", disc_file)
 app.router.add_get("/dev/disc.iso", dev_iso)
 app.router.add_route("*", "/game/{path:.+}", game_file)
