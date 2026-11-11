@@ -861,7 +861,9 @@
     let carVA = 0, rawPos = null, prev = null, myHeading = 0, calibrating = false, outliers = 0;
     // A position frame: 25 bytes, then the name (10), the country (2 letters, ISO 3166) and
     // the crew name (10). Older pages send and read only the name; the rest is optional.
-    const JUMP = 1200, NAMELEN = 10, CREWLEN = 10, MSGLEN = 25 + NAMELEN + 2 + CREWLEN;   // reject glitch jumps > JUMP world units
+    const JUMP = 1200, NAMELEN = 10, CREWLEN = 10, MSGLEN = 25 + NAMELEN + 2 + CREWLEN + 8;   // reject glitch jumps > JUMP world units
+    const VEL_AT = 25 + NAMELEN + 2 + CREWLEN;     // +47: velocity x, z (world units/s), since 2026-11-11
+    const GONE_MS = 5000;                          // a player not heard from for this long is gone
     // Who the player is to the others: name, country flag and crew, kept in this browser.
     const lsGet = k => { try { return localStorage.getItem(k) || ''; } catch (_) { return ''; } };
     const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} };
@@ -1014,7 +1016,7 @@
       };
       // the direction of travel on the map: the heading is the car's back row, so the reverse
       const mapDir = h => Math.atan2(-Math.sin(h) * (cal.flipZ ? -1 : 1), -Math.cos(h) * (cal.flipX ? -1 : 1));
-      for (const [id, o] of others) if (now - o.t <= 3000) fb(o.sx ?? o.x, o.sz ?? o.z, '#ffe83a', mapDir(o.h || 0), false);
+      for (const [id, o] of others) if (now - o.t <= GONE_MS) fb(o.sx ?? o.x, o.sz ?? o.z, '#ffe83a', mapDir(o.h || 0), false);
       if (prev) fb(prev[0], prev[2], '#ff2e2e', null, true);
     }
 
@@ -1049,7 +1051,7 @@
       const now = performance.now(), online = !!mc3net.room && inRoam();
       let n = 0;
       for (const [id, o] of others) {
-        if (now - o.t > 3000) { others.delete(id); continue; }
+        if (now - o.t > GONE_MS) { others.delete(id); continue; }
         if (!online || n >= GMAX) continue;
         const g = (p + 72 + n * 24) >>> 2;
         // the position as last heard, plus the velocity (table version 5): the engine carries
@@ -1085,15 +1087,57 @@
     // ── Name tags in the world ──────────────────────────────────────────────
     // Over the picture, where each other player is: flag, crew, name and distance. The
     // tag sits over the player's car where the engine has given them one (carOf), else it
-    // marks the spot. It is placed
-    // from the local car's position and heading (the engine hook gives both) as a chase
-    // camera sees it -- a little behind and above the car, looking where it points
-    // (tagCam; the real camera swings a bit in turns, so a tag can sit a little off then).
+    // marks the spot. It is projected through the game's own chase camera: a 3x4 matrix in the
+    // heap (right, up, back rows, then its position, like a car's) that sits ~6 m behind and
+    // 1.7 m above the local car with the car's heading, lagging it in turns. Its address
+    // changes every run, so it is looked for by that shape (findCam) and looked for again if
+    // it stops matching. tagCam: the view's pitch and field of view (fitted to the picture,
+    // 2026-11-11). Without the camera, the old fixed chase-camera guess.
     const tagLayer = document.createElement('div');
     tagLayer.style.cssText = 'position:absolute;inset:0;z-index:15;pointer-events:none;overflow:hidden';
     document.getElementById('stage').appendChild(tagLayer);
     const tagEls = new Map();
-    const tagCam = { back: 6.5, up: 2.4, head: 2.2, fov: 60, far: 700 };   // world units; fov = vertical, degrees
+    const tagCam = { back: 6.5, up: 2.4, head: 2.2, fov: 60, far: 700, pitch: 0, cfov: 60 };   // world units; fov/cfov = vertical, degrees
+    let camVA = 0, camSought = 0;
+    function camAt(va) {                                     // the 12 floats at va, or null
+      if (!va) return null;
+      const f = new Float32Array(wasmMemory.buffer), i = (Module._web_mem_base() + va) >>> 2;
+      return f.subarray(i, i + 12);
+    }
+    function camFits(m) {                                    // a chase camera for the local car?
+      if (!m || !selfPos || !selfFwd) return false;
+      for (const r of [0, 3, 6]) { const n = m[r] * m[r] + m[r + 1] * m[r + 1] + m[r + 2] * m[r + 2]; if (!(Math.abs(n - 1) < 0.03)) return false; }
+      const dx = m[9] - selfPos[0], dy = m[10] - selfPos[1], dz = m[11] - selfPos[2], d = Math.hypot(dx, dz);
+      return d > 2 && d < 14 && dy > 0.5 && dy < 4 && m[4] > 0.9;
+    }
+    function findCam() {                                     // reads the title's heap: not too often
+      const now = performance.now(); if (now - camSought < 2500) return;
+      camSought = now;
+      let b; try { b = Module._web_mem_base() >>> 0; } catch (_) { return; }
+      const f = new Float32Array(wasmMemory.buffer), lo = (b + 0x80000000) >>> 2, hi = (b + 0x84000000) >>> 2;
+      const px = selfPos[0], pz = selfPos[2];
+      let rl = Math.hypot(selfFwd[0], selfFwd[1]) || 1; const bx = selfFwd[0] / rl, bz = selfFwd[1] / rl;
+      for (let i = lo + 9; i < hi - 3; i++) {
+        const x = f[i]; if (!(x > px - 14 && x < px + 14)) continue;
+        const z = f[i + 2]; if (!(z > pz - 14 && z < pz + 14)) continue;
+        const m = f.subarray(i - 9, i + 3);
+        // its back row close to the car's (the camera lags in turns, so not equal)
+        if (!(m[6] * bx + m[8] * bz > 0.8) || !camFits(m)) continue;
+        camVA = (((i - 9) << 2) - b) >>> 0; return;
+      }
+    }
+    // world point -> picture: [sx, sy, depth] or null (behind the camera / no camera)
+    function camProject(m, x, y, z, ox, oy, w, h) {
+      const rx = x - m[9], ry = y - m[10], rz = z - m[11];
+      const c = Math.cos(tagCam.pitch * Math.PI / 180), s = Math.sin(tagCam.pitch * Math.PI / 180);
+      // forward = -back, tilted down by pitch about the right axis
+      const Fx = -m[6] * c - m[3] * s, Fy = -m[7] * c - m[4] * s, Fz = -m[8] * c - m[5] * s;
+      const Ux = m[3] * c - m[6] * s, Uy = m[4] * c - m[7] * s, Uz = m[5] * c - m[8] * s;
+      const zc = rx * Fx + ry * Fy + rz * Fz; if (zc < 1) return null;
+      const xc = rx * m[0] + ry * m[1] + rz * m[2], yc = rx * Ux + ry * Uy + rz * Uz;
+      const fl = (h / 2) / Math.tan(tagCam.cfov * Math.PI / 360);
+      return [ox + w / 2 + (xc / zc) * fl, oy + h / 2 - (yc / zc) * fl, zc];
+    }
     function drawTags() {
       const seen = new Set();
       if (selfLive() && selfFwd && !!mc3net.room && inRoam() && !mapOpen) {
@@ -1103,14 +1147,22 @@
         const ox = (W - w) / 2, oy = (H - h) / 2, f = (h / 2) / Math.tan(tagCam.fov * Math.PI / 360);
         let rx = selfFwd[0], rz = selfFwd[1]; const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;   // this row points out of the car's back
         const now = performance.now();
+        let cam = camAt(camVA); if (!camFits(cam)) { camVA = 0; cam = null; findCam(); cam = camAt(camVA); if (!camFits(cam)) cam = null; }
         for (const [id, o] of others) {
-          if (now - o.t > 3000) continue;
+          if (now - o.t > GONE_MS) continue;
           const car = carOf(id);                               // the car the game is drawing for this player, if any
           const dx = (car ? car[0] : (o.sx ?? o.x)) - selfPos[0], dz = (car ? car[2] : (o.sz ?? o.z)) - selfPos[2], dist = Math.hypot(dx, dz);
           const ahead = -(dx * rx + dz * rz) + tagCam.back, right = dx * rz - dz * rx;
-          if (ahead < 3 || dist > tagCam.far) continue;
-          const sx = ox + w / 2 + (right / ahead) * f;
-          const sy = oy + h / 2 - ((((car ? car[1] : o.y) - selfPos[1]) + tagCam.head - tagCam.up) / ahead) * f;
+          if (dist > tagCam.far) continue;
+          let sx, sy;
+          if (cam) {                                           // through the game's own camera
+            const pr = camProject(cam, dx + selfPos[0], (car ? car[1] : o.y) + tagCam.head, dz + selfPos[2], ox, oy, w, h);
+            if (!pr) continue; sx = pr[0]; sy = pr[1];
+          } else {
+            if (ahead < 3) continue;
+            sx = ox + w / 2 + (right / ahead) * f;
+            sy = oy + h / 2 - ((((car ? car[1] : o.y) - selfPos[1]) + tagCam.head - tagCam.up) / ahead) * f;
+          }
           if (sx < ox + 30 || sx > ox + w - 30 || sy < oy + 24 || sy > oy + h - 10) continue;
           let el = tagEls.get(id);
           if (!el) {
@@ -1140,6 +1192,7 @@
       }
       for (const [id, el] of tagEls) if (!seen.has(id)) { el.remove(); tagEls.delete(id); }
     }
+    const velHist = [];
     function send() {
       const eng = selfLive();
       if ((!carVA && !eng) || !mc3net.room || !inRoam()) return;
@@ -1151,7 +1204,14 @@
         else if (d > 1.5) myHeading = Math.atan2(p[2] - rawPos[2], p[0] - rawPos[0]);
       }
       outliers = 0; rawPos = p;
-      const q = prev || p;                                     // broadcast the smoothed position
+      // what goes out: the game's own position as it is (smoothing here only added lag: the
+      // receivers smooth), and the velocity over the last ~0.1 s, so they can carry the car
+      // on between frames instead of trailing it
+      const q = eng ? p : (prev || p), tq = performance.now();
+      velHist.push([tq, q[0], q[2]]); while (velHist.length > 2 && tq - velHist[0][0] > 150) velHist.shift();
+      let vx = 0, vz = 0;
+      if (velHist.length > 1) { const a = velHist[0], dt = (tq - a[0]) / 1000;
+        if (dt > 0.03) { vx = (q[0] - a[1]) / dt; vz = (q[2] - a[2]) / dt; if (Math.hypot(vx, vz) > 200) vx = vz = 0; } }
       const dv = new DataView(new ArrayBuffer(MSGLEN));
       dv.setUint32(0, MAGIC, true); dv.setUint8(4, 1); dv.setUint32(5, myId, true);
       // heading: the car's own forward axis when the game gives it (exactly what the other
@@ -1161,6 +1221,7 @@
       for (let k = 0; k < NAMELEN; k++) dv.setUint8(25 + k, myName.charCodeAt(k) || 0);
       for (let k = 0; k < 2; k++) dv.setUint8(25 + NAMELEN + k, myFlag.charCodeAt(k) || 0);
       for (let k = 0; k < CREWLEN; k++) dv.setUint8(27 + NAMELEN + k, myCrew.charCodeAt(k) || 0);
+      dv.setFloat32(VEL_AT, vx, true); dv.setFloat32(VEL_AT + 4, vz, true);
       try { mc3net.send(new Uint8Array(dv.buffer)); } catch (_) {}
     }
     function onFrame(bytes) {
@@ -1172,7 +1233,11 @@
       const o = others.get(id) || {};                          // keep sx/sz across updates for smoothing
       const nx = dv.getFloat32(9, true), nz = dv.getFloat32(17, true), tn = performance.now();
       // velocity, from this position and the one before (smoothed: frames arrive unevenly)
-      if (o.t && tn - o.t > 5 && tn - o.t < 500) { const k = 1000 / (tn - o.t), vx = (nx - o.x) * k, vz = (nz - o.z) * k;
+      if (bytes.length >= VEL_AT + 8) {                        // the sender says its velocity
+        const vx = dv.getFloat32(VEL_AT, true), vz = dv.getFloat32(VEL_AT + 4, true);
+        if (Number.isFinite(vx) && Number.isFinite(vz) && Math.hypot(vx, vz) < 200) { o.vx = vx; o.vz = vz; } else { o.vx = o.vz = 0; }
+      }
+      else if (o.t && tn - o.t > 5 && tn - o.t < 500) { const k = 1000 / (tn - o.t), vx = (nx - o.x) * k, vz = (nz - o.z) * k;
         if (Math.hypot(vx, vz) < 200) { o.vx = (o.vx || 0) + (vx - (o.vx || 0)) * 0.4; o.vz = (o.vz || 0) + (vz - (o.vz || 0)) * 0.4; } else { o.vx = o.vz = 0; } }
       else if (!o.t || tn - o.t >= 500) { o.vx = o.vz = 0; }
       o.x = nx; o.y = dv.getFloat32(13, true); o.z = nz;
@@ -1211,7 +1276,7 @@
       if (mapReady) ctx.drawImage(mapImg, M0, M0, MS, MS);
       else { ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 1; for (const rr of [R, R * .66, R * .33]) { ctx.beginPath(); ctx.arc(cx, cy, rr, 0, 7); ctx.stroke(); } }
       const now = performance.now();
-      for (const [id, o] of others) { if (now - o.t > 3000) { others.delete(id); continue; } blip(o.sx ?? o.x, o.sz ?? o.z, '#58e0ff', o.name, false); }
+      for (const [id, o] of others) { if (now - o.t > GONE_MS) { others.delete(id); continue; } blip(o.sx ?? o.x, o.sz ?? o.z, '#58e0ff', o.name, false); }
       if (prev) blip(prev[0], prev[2], '#ff2e2e', null, true);
       ctx.restore();
       ctx.strokeStyle = 'rgba(255,157,28,.55)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.stroke();
@@ -1225,7 +1290,7 @@
       catch (_) {} finally { calibrating = false; }
     }
     mc3net.onFrame(onFrame);
-    setInterval(send, 66);
+    setInterval(send, 50);                                   // 20 a second
     requestAnimationFrame(draw);
     let wasRoam = false;
     setInterval(() => { const roam = inRoam();
@@ -1250,7 +1315,7 @@
              carTune(o) { const p = table(); if (!p) return false; const u = new Uint32Array(wasmMemory.buffer), f = new Float32Array(wasmMemory.buffer), i = p >>> 2; if (u[i] < 5) return false;
                if ('on' in o) u[i + 114] = o.on ? 1 : 0; if ('yoff' in o) f[i + 115] = o.yoff; if ('rin' in o) f[i + 116] = o.rin; if ('rout' in o) f[i + 117] = o.rout; if ('omega' in o) f[i + 118] = o.omega; if ('solid' in o) u[i + 222] = o.solid ? 1 : 0;
                if ('arrowMode' in o) u[i + 255] = o.arrowMode >>> 0; if ('arrowLift' in o) f[i + 256] = o.arrowLift; return true; },
-             carOf };
+             carOf, get cam() { return camVA ? { va: camVA, m: Array.from(camAt(camVA) || []) } : null; } };
   })();
 
   // ── Menu text: reword the game's own on-screen text ──────────────────────
