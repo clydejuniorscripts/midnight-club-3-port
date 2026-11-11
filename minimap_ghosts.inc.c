@@ -123,6 +123,7 @@ static struct mc3_ghost_table {
     float    pc_side;       /* +1172 how far to the local car's side it stands (units; 0 = 4) */
     uint32_t car_max;       /* +1176 the page: other players' cars to draw at most (1..8; 0 = 8),
                              *       from the frame rate; the nearest players get them */
+    uint32_t pc_slot;       /* +1180 real cars stage 1: the player slot the factory is given (0 = 1) */
 } s_ghosts = { .version = 7, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
 
@@ -950,14 +951,23 @@ static uint32_t pc_build(void)
     PUSH32(g_esp, 0xFFFFFFFFu);          /* no controller */
     PUSH32(g_esp, 1u);                   /* flag (setup entry +0x18 set) */
     PUSH32(g_esp, record);
-    PUSH32(g_esp, 7u);                   /* slot: not the local player's */
+    PUSH32(g_esp, s_ghosts.pc_slot ? s_ghosts.pc_slot : 1u);   /* slot: not the local player's (7 crashed) */
     PUSH32(g_esp, 0u);
     PUSH32(g_esp, record + 0xE3u);       /* the car's name, as the record has it */
     PUSH32(g_esp, 0x00292341u);
     g_ecx = fac; sub_0029C6D0();
+    {   /* what the factory's setup kept (expected: +4 name copy, +0x54 record, +0xE8 slot, +0xEC controller) */
+        char nm[20]; uint32_t k;
+        for (k = 0; k < sizeof nm - 1; k++) { char c = (char)MEM8(fac + 4u + k); if (!c) break; nm[k] = (c >= 32 && c < 127) ? c : '?'; }
+        nm[k] = 0;
+        fprintf(stderr, "[REALCAR] factory after setup: vtbl %08X name '%s' +54 %08X +E8 %08X +EC %08X\n",
+                MEM32(fac), nm, MEM32(fac + 0x54u), MEM32(fac + 0xE8u), MEM32(fac + 0xECu));
+    }
     g_esp = fac - 0x20u;
     PUSH32(g_esp, 0x0029234Au);
     g_ecx = fac; sub_0029D090();
+    fprintf(stderr, "[REALCAR] factory after build: eax %08X +44 %08X +48 %08X +4C %08X +50 %08X +E0 %02X\n",
+            g_eax, MEM32(fac + 0x44u), MEM32(fac + 0x48u), MEM32(fac + 0x4Cu), MEM32(fac + 0x50u), MEM8(fac + 0xE0u));
     /* it returns the vehicle through a tail call to sub_0032CE70 (eax = [this + 0x44]), which
      * doesn't reach a C caller's g_eax: read it where that returns it from (first try, E3) */
     veh = ghost_va_ok(g_eax) ? g_eax : MEM32(fac + 0x44u);
