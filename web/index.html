@@ -221,6 +221,20 @@
   // took the wait for a hang. The two short logos still play (the game doesn't let them
   // be skipped); the long intro film is cut as soon as the game accepts it.
   if (!('MC3_SKIP_MOVIES' in envFromUrl)) envFromUrl.MC3_SKIP_MOVIES = '1';
+  // Browser storage for saves (OPFS) can be refused -- Firefox private windows and strict
+  // privacy settings throw SecurityError -- and the engine then died 3 s in, every time
+  // (2026-11-11: one Firefox player, three tries). So it is tried here first; if refused, the
+  // engine keeps saves in memory (WEB_SAVES_MEMORY, web_host.c) and the game runs: saves only
+  // last this visit. Settled long before the engine has downloaded (preRun reads envFromUrl).
+  (async () => {
+    let why = '';
+    try { if (!navigator.storage || !navigator.storage.getDirectory) why = 'not available'; else await navigator.storage.getDirectory(); }
+    catch (e) { why = (e && e.name) || 'refused'; }
+    if (!why) return;
+    envFromUrl.WEB_SAVES_MEMORY = '1';
+    log('[SAVES] browser storage ' + why + ': playing with saves kept for this visit only');
+    const s = document.getElementById('status'); if (s) s.textContent = 'Your browser blocks game storage here (private window?): saves last only until you close the tab.';
+  })();
   // The engine (mcdub3.wasm, 12 MB compressed) from its edge-cacheable, versioned URL
   // (serve.py /engine.json). It is warmed into the browser's cache as soon as the page
   // opens — while the player reads the screen or imports a disc — so Play doesn't wait on
@@ -421,20 +435,29 @@
   window.onerror = (m, s, l, c, e) => log('ERROR: ' + m + (e && e.stack ? '\n' + e.stack : ''));
   window.addEventListener('unhandledrejection', ev => log('REJECT: ' + (ev.reason && ev.reason.stack || ev.reason)));
   // ── Input ────────────────────────────────────────────────────────────
-  // PC keyboard: GTA V's default driving layout. Every Xbox pad input a
-  // keyboard player needs has a key (right stick = free-look is controller-
-  // only in GTA V too — it's the mouse there). key → Xbox button:
-  //   W accelerate (RT) · S brake/reverse (LT) · A/D steer (LX)
-  //   Space handbrake (A) · Enter accept/start (A) · V change view (Y)
-  //   C look behind (B) · Caps Lock special (X) · E horn (Black/RB)
-  //   Q radio wheel (White/LB) · R radio · . next station · , prev station (d-pad)
-  //   H headlights (L3) · P pause (Start) · Backspace back (Back) · arrows = d-pad (menus)
-  // A rebinding saved under localStorage 'mc3.keys' (same origin) still wins.
-  // The keys make an Xbox pad here in the page, sent to the game on port 1
-  // with any controller on that port (both count, as two hands on one pad).
-  const DEFKEYS = { accel:'KeyW', brake:'KeyS', left:'KeyA', right:'KeyD', hand:'Space', cam:'KeyV',
-                    radio:'KeyR', pause:'KeyP', back:'Backspace', bbtn:'KeyC', lb:'KeyQ', rb:'KeyE',
-                    xbtn:'CapsLock', accept:'Enter', headlight:'KeyH', radioNext:'Period', radioPrev:'Comma' };
+  // PC keyboard: GTA V's keys, each doing the MC3 function it does in GTA V. MC3's own
+  // control list (Options > Control Options, read 2026-11-11):
+  //   Steering left stick · Gas R · Brake L · Handbrake A · Weight Transfer B · Nitro X
+  //   Look Back Y · Camera View Black · Headlights White · Overhead Map d-pad up
+  //   Next/Last Music Track d-pad right/left · Hydraulics d-pad down
+  //   Zone/Roar/Agro click the left stick · Shift Up/Down unbound (automatic)
+  // key -> MC3 function (GTA V's meaning of that key):
+  //   W gas · S brake/reverse · A/D steer · Space handbrake          (as GTA V)
+  //   C look back (look behind) · V camera view (change view) · H headlights
+  //   Caps Lock Zone/Roar/Agro (special ability) · Z overhead map (expand radar)
+  //   . / , next / last music track (next / previous radio station)
+  //   X hydraulics (lowrider hydraulics) · Left Shift nitro · Q weight transfer
+  //   (not Ctrl or Alt: Ctrl+W closes the tab and Alt+D jumps to the address bar, and a page
+  //   can't stop either while the player holds them with W / D)
+  //   Esc or P pause · Backspace back (MC3's menus go back on B) · arrows + Enter menus
+  // The old layout sent most of these to the wrong button (H fired Zone, C weight transfer,
+  // V look back, E the camera). A rebinding (?KEYS=<JSON> from the site, else localStorage
+  // 'mc3.keys') still wins for the actions it names. The keys make an Xbox pad here in the
+  // page, sent to the game on port 1 with any controller on that port (both count).
+  const DEFKEYS = { accel:'KeyW', brake:'KeyS', left:'KeyA', right:'KeyD', hand:'Space', accept:'Enter',
+                    look:'KeyC', cam:'KeyV', headlight:'KeyH', zone:'CapsLock', map:'KeyZ',
+                    radioNext:'Period', radioPrev:'Comma', hydro:'KeyX', nitro:'ShiftLeft', weight:'KeyQ',
+                    pause:'KeyP', back:'Backspace' };
   let KEYS = DEFKEYS;
   // A rebinding: ?KEYS=<JSON> from the site (same shape as DEFKEYS) wins over
   // this origin's localStorage 'mc3.keys'. Only the known actions, string codes.
@@ -450,7 +473,7 @@
   } catch (_) {
     try { KEYS = pickKeys(JSON.parse(localStorage.getItem('mc3.keys') || 'null')) || DEFKEYS; } catch (__) { KEYS = DEFKEYS; }
   }
-  const keyName = c => ({ Space:'Space', Backspace:'Backspace', Enter:'Enter', CapsLock:'CapsLk', Period:'.', Comma:',', ArrowUp:'↑', ArrowDown:'↓', ArrowLeft:'←', ArrowRight:'→' })[c] || String(c).replace(/^(Key|Digit|Numpad)/, '');
+  const keyName = c => ({ Space:'Space', Backspace:'Backspace', Enter:'Enter', CapsLock:'Caps Lock', ShiftLeft:'Shift', Period:'.', Comma:',', ArrowUp:'↑', ArrowDown:'↓', ArrowLeft:'←', ArrowRight:'→' })[c] || String(c).replace(/^(Key|Digit|Numpad)/, '');
   const held = {};
   let running = false;
   // The game's functions can be called only once its runtime is up (earlier, an assertion aborts it).
@@ -465,15 +488,28 @@
     if (!e.repeat && (e.code === KEYS.accept || e.code === KEYS.hand || e.code === 'Enter' || e.code === KEYS.pause || e.code === 'Escape')
         && window.mc3menu && mc3menu.claim()) { e.preventDefault(); return; }
     held[e.code] = true; downAt[e.code] = performance.now(); clearTimeout(upTimer[e.code]);
-    if (GAME_KEYS.has(e.code)) e.preventDefault(); });
+    if (GAME_KEYS.has(e.code)) e.preventDefault();
+    sendPads(); });                              // at once, not at the page's next repaint (it can be slow)
   // A key counts as held for at least two of the game's frames (mc3frame), however quick the
   // tap: the pad is read once a frame (here, and again by the game), so a tap that starts and
   // ends between two reads was simply lost -- on a busy computer a frame takes 250 ms.
   const downAt = {}, upTimer = {};
-  const minHold = () => { const slow = performance.now() - mc3frame.at < 3000 ? mc3frame.ms : 0; return Math.min(600, Math.max(90, slow * 2 + 40)); };
+  // The game's real frame time, from its own frame counter (Module._web_frame_count): the
+  // "[hitch]" lines alone (mc3frame) only report frames over 50 ms, so at 12-17 fps a tap was
+  // held 90 ms -- under two of the game's frames -- and menus dropped most arrow presses
+  // (2026-11-11: 1 of 12 taps moved the cursor in Options). Now a tap lasts 3 game frames.
+  let gameFrameMs = 33;
+  { let f0 = -1, t0 = 0;
+    setInterval(() => { let f; try { f = Module._web_frame_count() >>> 0; } catch (_) { return; }
+      const t = performance.now();
+      if (f0 >= 0 && f > f0) gameFrameMs = Math.min(400, Math.max(16, (t - t0) / (f - f0)));
+      f0 = f; t0 = t; }, 1000); }
+  const minHold = () => { const slow = performance.now() - mc3frame.at < 3000 ? mc3frame.ms : 0;
+    return Math.min(700, Math.max(120, gameFrameMs * 3 + 40, slow * 2 + 40)); };
   addEventListener('keyup', e => {
     const left = minHold() - (performance.now() - (downAt[e.code] || 0));
-    if (left > 0) upTimer[e.code] = setTimeout(() => { held[e.code] = false; }, left); else held[e.code] = false;
+    if (left > 0) upTimer[e.code] = setTimeout(() => { held[e.code] = false; sendPads(); }, left); else held[e.code] = false;
+    sendPads();
   });
   addEventListener('blur', () => { for (const c in held) held[c] = false; });
 
@@ -494,14 +530,14 @@
     }
     const k = a => !!held[KEYS[a]], d = c => !!held[c];
     let w = 0;
-    if (d('ArrowUp')) w |= B.UP;   if (d('ArrowDown')) w |= B.DOWN;
+    if (d('ArrowUp') || k('map')) w |= B.UP;   if (d('ArrowDown') || k('hydro')) w |= B.DOWN;
     if (d('ArrowLeft') || k('radioPrev')) w |= B.LEFT;
-    if (d('ArrowRight') || k('radio') || k('radioNext')) w |= B.RIGHT;
-    if (k('pause') || d('Escape')) w |= B.START;  if (k('back')) w |= B.BACK;   // Esc pauses too, as in GTA V
-    if (k('headlight')) w |= B.LTHUMB;
+    if (d('ArrowRight') || k('radioNext')) w |= B.RIGHT;
+    if (k('pause') || d('Escape')) w |= B.START;                                 // Esc pauses too, as in GTA V
+    if (k('zone')) w |= B.LTHUMB;
     // [buttons, A, B, X, Y, Black, White, LT, RT, LX, LY, RX, RY]
-    return [w, (k('hand') || k('accept')) ? 255 : 0, k('bbtn') ? 255 : 0, k('xbtn') ? 255 : 0, k('cam') ? 255 : 0,
-            k('rb') ? 255 : 0, k('lb') ? 255 : 0, k('brake') ? 255 : 0, k('accel') ? 255 : 0,
+    return [w, (k('hand') || k('accept')) ? 255 : 0, (k('weight') || k('back')) ? 255 : 0, k('nitro') ? 255 : 0,
+            k('look') ? 255 : 0, k('cam') ? 255 : 0, k('headlight') ? 255 : 0, k('brake') ? 255 : 0, k('accel') ? 255 : 0,
             ((k('right') ? 1 : 0) - (k('left') ? 1 : 0)) * 32767, 0, 0, 0];
   }
   // A controller: the Gamepad API's standard layout -> an Xbox pad (LB = White, RB = Black).
@@ -519,7 +555,8 @@
     return x.map((v, i) => i === 0 ? (v | y[0]) : i <= 8 ? Math.max(v, y[i]) : (Math.abs(y[i]) > Math.abs(v) ? y[i] : v));
   }
   let padClaimed = false, padWas = false;  // a controller's A/Start taken for Play Online, until it is let go
-  function pollPads() {
+  function pollPads() { sendPads(); requestAnimationFrame(pollPads); }
+  function sendPads() {
     if (running && ready()) {
       const pads = navigator.getGamepads ? [...navigator.getGamepads()] : [];
       for (let port = 0; port < 4; port++) {
@@ -539,15 +576,15 @@
         if (port === 0 && s && (s[1] || s[2] || (s[0] & 16)) && window.mc3menu) mc3menu.left();
       }
     }
-    requestAnimationFrame(pollPads);
   }
   requestAnimationFrame(pollPads);
   addEventListener('gamepadconnected', e => log('[PAD] ' + e.gamepad.id + ' on port ' + (e.gamepad.index + 1)));
   document.getElementById('keys').textContent =
-    `GTA V layout — ${keyName(KEYS.accel)} accelerate · ${keyName(KEYS.brake)} brake/reverse · ${keyName(KEYS.left)}/${keyName(KEYS.right)} steer · ` +
-    `${keyName(KEYS.hand)} handbrake · ${keyName(KEYS.accept)} accept/start · ${keyName(KEYS.cam)} camera view · ${keyName(KEYS.bbtn)} look behind · ${keyName(KEYS.xbtn)} special · ` +
-    `${keyName(KEYS.rb)} horn · ${keyName(KEYS.lb)} radio wheel · ${keyName(KEYS.radioPrev)}/${keyName(KEYS.radioNext)} station · ${keyName(KEYS.headlight)} lights · ` +
-    `${keyName(KEYS.pause)} pause · ${keyName(KEYS.back)} back · arrows = menus · or plug in a controller`;
+    `GTA V layout — ${keyName(KEYS.accel)} gas · ${keyName(KEYS.brake)} brake/reverse · ${keyName(KEYS.left)}/${keyName(KEYS.right)} steer · ` +
+    `${keyName(KEYS.hand)} handbrake · ${keyName(KEYS.nitro)} nitro · ${keyName(KEYS.look)} look back · ${keyName(KEYS.cam)} camera · ` +
+    `${keyName(KEYS.headlight)} lights · ${keyName(KEYS.zone)} Zone/Roar/Agro · ${keyName(KEYS.map)} overhead map · ${keyName(KEYS.hydro)} hydraulics · ` +
+    `${keyName(KEYS.weight)} weight transfer · ${keyName(KEYS.radioPrev)}/${keyName(KEYS.radioNext)} music track · ` +
+    `${keyName(KEYS.pause)} or Esc pause · ${keyName(KEYS.back)} back · arrows + ${keyName(KEYS.accept)} menus · or plug in a controller`;
 
   // ── Sound ────────────────────────────────────────────────────────────
   // The game writes 48 kHz s16 stereo frames into a ring in its shared
