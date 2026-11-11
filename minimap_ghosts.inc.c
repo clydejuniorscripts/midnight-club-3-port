@@ -958,7 +958,9 @@ static uint32_t pc_build(void)
     g_esp = fac - 0x20u;
     PUSH32(g_esp, 0x0029234Au);
     g_ecx = fac; sub_0029D090();
-    veh = g_eax;
+    /* it returns the vehicle through a tail call to sub_0032CE70 (eax = [this + 0x44]), which
+     * doesn't reach a C caller's g_eax: read it where that returns it from (first try, E3) */
+    veh = ghost_va_ok(g_eax) ? g_eax : MEM32(fac + 0x44u);
     g_esp = fac - 0x20u;
     PUSH32(g_esp, 0x002923C3u);
     g_ecx = fac; sub_0029C720();
@@ -978,11 +980,49 @@ static uint32_t pc_build(void)
     return 1u;
 }
 
+/* pc_req 3: the factory's first steps one by one, nothing built -- the name in the record, its
+ * index from sub_002426E0 (cdecl, the name), the "loaded" check sub_00241F10 (thiscall on the car
+ * table entry [0x51885C] + index * 0x1C) and an allocation of the vehicle data's size with the
+ * game's allocator sub_00198790 (cdecl; leaked, a test) -- logged as [REALCAR] probe. */
+extern void sub_002426E0(void);
+extern void sub_00241F10(void);
+extern void sub_00198790(void);
+static void pc_probe(void)
+{
+    uint32_t setup = MEM32(0x507B20u), slot, record, name, idx = 0xFFFFFFFFu, entry = 0, loaded = 0, mem = 0, k;
+    uint32_t ebx0 = g_ebx, esi0 = g_esi, edi0 = g_edi, ebp0 = g_ebp, esp0 = g_esp, eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
+    char nm[24];
+    if (!ghost_va_ok(setup)) { fprintf(stderr, "[REALCAR] probe: no setup\n"); return; }
+    slot = MEM32(setup + 0x3D4u); if (slot > 7u) slot = 0;
+    record = MEM32(setup + 0x11Cu + slot * 0x2Cu);
+    if (!ghost_va_ok(record)) { fprintf(stderr, "[REALCAR] probe: slot %u record %08X bad\n", slot, record); return; }
+    name = record + 0xE3u;
+    for (k = 0; k < sizeof nm - 1; k++) { char c = (char)MEM8(name + k); if (!c) break; nm[k] = (c >= 32 && c < 127) ? c : '?'; }
+    nm[k] = 0;
+    PUSH32(g_esp, name); PUSH32(g_esp, 0x0029D0A6u);
+    sub_002426E0();
+    idx = g_eax; g_esp = esp0;
+    if (idx < 0x400u && ghost_va_ok(MEM32(0x51885Cu))) {
+        entry = MEM32(0x51885Cu) + idx * 0x1Cu;
+        PUSH32(g_esp, 0x0029D0BBu);
+        g_ecx = entry; sub_00241F10();
+        loaded = g_eax & 0xFFu; g_esp = esp0;
+    }
+    PUSH32(g_esp, 0x2118u); PUSH32(g_esp, 0x0029D0CBu);
+    sub_00198790();
+    mem = g_eax; g_esp = esp0;
+    g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
+    s_ghosts.pc_veh = idx; s_ghosts.pc_car = mem; s_ghosts.pc_state = 0x30u | (loaded ? 1u : 0u);
+    fprintf(stderr, "[REALCAR] probe: slot %u record %08X name '%s' -> index %d (table %08X, count %u), loaded %u, alloc(0x2118) %08X\n",
+            slot, record, nm, (int)idx, MEM32(0x51885Cu), (unsigned)MEM16(0x518860u), loaded, mem);
+}
+
 /* once per frame (from cars_frame): build on request, then keep it beside the local car */
 static void pc_frame(void)
 {
     uint32_t veh, car, lcar, k;
     float side, rx, ry, rz;
+    if (s_ghosts.pc_req == 3u) { s_ghosts.pc_req = 0; pc_probe(); return; }
     if (s_ghosts.pc_req == 1u && !s_ghosts.pc_veh) {
         s_ghosts.pc_req = 0;
         s_ghosts.pc_state = pc_build();
