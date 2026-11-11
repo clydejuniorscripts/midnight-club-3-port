@@ -1567,7 +1567,7 @@
       const slow = performance.now() - mc3frame.at < 4000 && mc3frame.ms > 600;
       if (slow && !join.slowSaid) { join.slowSaid = true; jNote.textContent = 'The game is running very slowly — keep this tab in front: browsers slow down a covered or minimized window.'; }
       let live = false; try { live = !!(window.mc3ghost && mc3ghost.engine && mc3ghost.engine.live); } catch (_) {}
-      if (live && m === 0) { joinHide('driving'); return; }
+      if (live && m === 0) { reportCar(); joinHide('driving'); return; }
       if (m === 0 && !st.busy) {
         if (!join.t0Load) { join.t0Load = now; joinSay('Loading San Diego…', 'The city is loading — you will spawn in free-roam.'); }
         // eases from 40% toward 97% while the city loads (no measure of it exists)
@@ -1606,6 +1606,28 @@
       } catch (e) { st.last = String(e && e.message || e); log('[PLAY] ' + st.last); joinFail('The game menu did not respond'); }
       finally { st.busy = false; }
     }
+    // The car the game really gave the local player, by its internal name (vp_jetta_03): the
+    // race setup [0x507B20] keeps 8 player slots at +0x110 + i*0x2C, each +0xC pointing to a car
+    // record with the vehicle name at +0xE3; the local slot is [setup+0x3D4] (static research
+    // in mc3-player-cars-re, 2026-11-11). Read once driving, when the record is surely filled;
+    // only a name that looks like one (vp_..., up to 16 chars) replaces the menu's name.
+    function internalCar() {
+      let m; try { m = mem(); } catch (_) { return ''; }
+      const rd = va => (va >>> 0) >= 0x10000 && (va >>> 0) < 0x84000000 ? m.u32[(m.base + (va >>> 0)) >>> 2] >>> 0 : 0;
+      const setup = rd(0x507B20); if (!setup) return '';
+      let slot = rd(setup + 0x3D4); if (slot > 7) slot = 0;
+      const rec = rd(setup + 0x110 + slot * 0x2C + 0xC); if (!rec) return '';
+      let s = ''; for (let k = 0; k < 24; k++) { const c = m.u8[m.base + rec + 0xE3 + k]; if (!c) break; s += String.fromCharCode(c); }
+      return /^vp_[a-z0-9_]{2,13}$/.test(s) ? s : '';
+    }
+    function reportCar() {
+      try {
+        const v = internalCar();
+        if (v) { st.carId = v; if (window.mc3ghost && mc3ghost.setCar) mc3ghost.setCar(v); }
+        log('[CAR] in free-roam: ' + (v ? v : 'no internal car name found') + (st.car ? ' (menu: ' + st.car + ')' : ''));
+      } catch (e) { log('[CAR] ' + (e && e.message || e)); }
+    }
+
     // ── Arcade's car row ──
     const CAR_WANT = (new URLSearchParams(location.search).get('CAR') || '').trim();
     const carName = s => String(s).replace(/^P\d\s+[^:]*:\s*/, '').trim();       // "P1 Stock: Golf R32" -> "Golf R32"
