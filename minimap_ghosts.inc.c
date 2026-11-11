@@ -53,6 +53,7 @@ extern void sub_00291900(void);
 extern void sub_00299A60(void);
 static uint32_t s_pc_player;     /* the local player object, from sub_00291900(0) each HUD frame (real cars) */
 static void pc_frame(void);      /* real cars, stage 1 (below); once a frame from cars_frame */
+static void rc_frame(uint32_t mgr, float now);   /* real cars, stage 2 (below); after the slots */
 
 #define MC3_GHOSTS 16
 #define MC3_CARS 8
@@ -127,7 +128,17 @@ static struct mc3_ghost_table {
     uint32_t pc_swap;       /* +1184 which of the three globals take the showroom's value for the build
                              *       (bit 0 0x4D0780 textures, 1 0x4D08D8, 2 0x4D09F8; 0 = all): the
                              *       city may draw only models registered through its own */
-} s_ghosts = { .version = 7, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
+    /* -- version 8: real cars, stage 2 (each nearby player in a real car of the model they chose) -- */
+    uint32_t rc_on;         /* +1188 the page: 1 = real cars for the players who have a car slot */
+    char     gname[MC3_GHOSTS][16]; /* +1192 the page: ghost i's car, by its internal name (vp_jetta_03) */
+    uint32_t rc_built;      /* +1448 real cars built so far */
+    uint32_t rc_failed;     /* +1452 builds that failed (name unknown, or a step) */
+    uint32_t rc_shown;      /* +1456 real cars drawn this frame */
+    uint32_t rc_flip;       /* +1460 the page, tests: bit 0 = turn the real cars round */
+    float    rc_yoff;       /* +1464 the page: added to a player's height for their real car */
+    uint32_t rc_last;       /* +1468 the last build's result (1, or 0xE.. as pc_state) */
+    uint32_t rc_slot[MC3_CARS];   /* +1472 car slot k's real car (its car object; 0 = the traffic car shows) */
+} s_ghosts = { .version = 8, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
 
 EMSCRIPTEN_KEEPALIVE void *web_ghost_table(void) { return &s_ghosts; }
@@ -615,6 +626,7 @@ static void cars_frame(uint32_t mgr, float now)
         used++;
     }
     s_ghosts.car_n = (uint32_t)used;
+    rc_frame(mgr, now);
 }
 
 /* -- Online: empty streets ---------------------------------------------
@@ -992,14 +1004,12 @@ static void pc_move_model(void)
     fprintf(stderr, "[REALCAR] move: model %08X now in dict %08X%s\n", m, dc, MEM32(m + 0x1Cu) ? ", active" : " (no instances)");
 }
 
-static uint32_t pc_build(void)
+static uint32_t s_rcb_veh, s_rcb_car;   /* what rc_build_rec built */
+static uint32_t rc_build_rec(uint32_t record)
 {
-    uint32_t setup = MEM32(0x507B20u), slot, record, fac, veh = 0;
+    uint32_t fac, veh = 0;
     uint32_t ebx0 = g_ebx, esi0 = g_esi, edi0 = g_edi, ebp0 = g_ebp, esp0 = g_esp, eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
-    if (!ghost_va_ok(setup)) return 0xE1u;
-    slot = MEM32(setup + 0x3D4u);
-    if (slot > 7u) slot = 0;
-    record = MEM32(setup + 0x11Cu + slot * 0x2Cu);
+    s_rcb_veh = s_rcb_car = 0;
     if (!ghost_va_ok(record)) return 0xE2u;
     fac = (g_esp - 0x600u) & ~0xFu;      /* the factory object, on this thread's stack like the game's */
     g_esp = fac - 0x20u;
@@ -1057,21 +1067,32 @@ static uint32_t pc_build(void)
     g_ecx = fac; sub_0029C720();
     g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
     if (!ghost_va_ok(veh)) return 0xE3u;
-    s_ghosts.pc_veh = veh;
+    s_rcb_veh = veh;
     MEM8(veh + 0x5Eu) = 1;               /* AI: not the local player's car (slot 0 with 0 here: 30 -> 3.7 fps) */
-    s_ghosts.pc_car = MEM32(veh + 0xCu);
-    if (!ghost_va_ok(s_ghosts.pc_car)) return 0xE4u;
+    s_rcb_car = MEM32(veh + 0xCu);
+    if (!ghost_va_ok(s_rcb_car)) return 0xE4u;
     /* out of the physics and the driving update, then drawn again */
     PUSH32(g_esp, 0x00291690u);
     g_ecx = veh; sub_000EC950();
     g_esp = esp0;
     PUSH32(g_esp, 1u);
     PUSH32(g_esp, 0x000EC9A0u);
-    g_ecx = s_ghosts.pc_car + 8u; sub_000885C0();
+    g_ecx = s_rcb_car + 8u; sub_000885C0();
     g_esp = esp0;
-    pc_move_model();
     g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
     return 1u;
+}
+
+static uint32_t pc_build(void)
+{
+    uint32_t setup = MEM32(0x507B20u), slot, r;
+    if (!ghost_va_ok(setup)) return 0xE1u;
+    slot = MEM32(setup + 0x3D4u);
+    if (slot > 7u) slot = 0;
+    r = rc_build_rec(MEM32(setup + 0x11Cu + slot * 0x2Cu));
+    s_ghosts.pc_veh = s_rcb_veh; s_ghosts.pc_car = s_rcb_car;
+    if (r == 1u) pc_move_model();
+    return r;
 }
 
 /* pc_req 3: the factory's first steps one by one, nothing built -- the name in the record, its
@@ -1152,6 +1173,175 @@ static void pc_frame(void)
         g_ecx = car; sub_000EA070();
         g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
     }
+}
+
+/* ── Real cars, stage 2: each player with a car slot drawn in a real car of the model they chose ──
+ *
+ * The slots above still decide who gets a car, where it is (the spring) and the crowd limit;
+ * each slot then gets a real car built as in stage 1 (rc_build_rec) from a copy of the local
+ * player's record with the player's car name (gname, from the page) at +0xE3, kept in a pool and
+ * reused for the next player of the same model (nothing is freed: the game's own teardown of a
+ * vehicle isn't known yet). While a slot's real car shows, its borrowed traffic car is kept far
+ * below the city. Builds: at most one each half second (one costs a frame or two); a name the
+ * game doesn't know (sub_002426E0 = -1) or a failed build is not tried again. A new level
+ * (another player object, traffic manager or loading-screen run) forgets the pool without
+ * touching it: the level's teardown took those cars with it. */
+#define RC_POOL 10
+static struct { uint32_t veh, car; int slot; char name[16]; } s_rc[RC_POOL];
+static char     s_rc_bad[16][16];
+static int      s_rc_badn;
+static float    s_rc_next;
+static uint32_t s_rc_key[3];
+
+static void rc_show(uint32_t car, uint32_t on)
+{
+    uint32_t esp0 = g_esp, ecx0 = g_ecx, eax0 = g_eax, edx0 = g_edx;
+    PUSH32(g_esp, on); PUSH32(g_esp, 0x000EC9A0u);
+    g_ecx = car + 8u; sub_000885C0();
+    g_esp = esp0; g_ecx = ecx0; g_eax = eax0; g_edx = edx0;
+}
+
+static int rc_valid(int r)
+{
+    uint32_t car = s_rc[r].car, veh = s_rc[r].veh;
+    return ghost_va_ok(car) && ghost_va_ok(veh) && MEM32(veh + 0xCu) == car &&
+           MEM32(car) == 0x0041E67Cu && MEM32(car + 8u) == 0x0041E664u;
+}
+
+/* the pose calls the vehicle manager makes for each car (stage 1, pc_swap bit 16) */
+static void rc_pose(uint32_t veh, uint32_t car)
+{
+    uint32_t ebx0 = g_ebx, esi0 = g_esi, edi0 = g_edi, ebp0 = g_ebp, esp0 = g_esp, eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
+    PUSH32(g_esp, MEM32(veh + 0x64u)); PUSH32(g_esp, 0x000EBFCCu);
+    g_ecx = car; sub_000E6D60();
+    g_esp = esp0;
+    PUSH32(g_esp, 0x000EBFD3u);
+    g_ecx = car; sub_000EA070();
+    g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
+}
+
+static int rc_name_ok(const char *s)
+{
+    int k;
+    if (s[0] != 'v' || s[1] != 'p' || s[2] != '_') return 0;
+    for (k = 3; k < 16 && s[k]; k++)
+        if (!((s[k] >= 'a' && s[k] <= 'z') || (s[k] >= '0' && s[k] <= '9') || s[k] == '_')) return 0;
+    return k < 16 && k > 4;
+}
+
+/* a record for this car: the local player's, copied, with the name changed (1 KB, kept) */
+static uint32_t rc_record(const char *nm)
+{
+    uint32_t setup = MEM32(0x507B20u), slot, rec, mem, k, idx, len = (uint32_t)strlen(nm);
+    uint32_t esp0 = g_esp, eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
+    if (!ghost_va_ok(setup)) return 0;
+    slot = MEM32(setup + 0x3D4u); if (slot > 7u) slot = 0;
+    rec = MEM32(setup + 0x11Cu + slot * 0x2Cu);
+    if (!ghost_va_ok(rec)) return 0;
+    PUSH32(g_esp, 0x400u); PUSH32(g_esp, 0x0029D0CBu);
+    sub_00198790();
+    mem = g_eax; g_esp = esp0;
+    if (!ghost_va_ok(mem)) { g_eax = eax0; g_ecx = ecx0; g_edx = edx0; return 0; }
+    for (k = 0; k < 0x400u; k++) MEM8(mem + k) = MEM8(rec + k);
+    for (k = 0; k < 16u; k++) MEM8(mem + 0xE3u + k) = (uint8_t)(k < len ? nm[k] : 0);
+    PUSH32(g_esp, mem + 0xE3u); PUSH32(g_esp, 0x0029D0A6u);
+    sub_002426E0();                      /* the car table's index of this name; -1: no such car */
+    idx = g_eax; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
+    if (idx >= 0x400u) { fprintf(stderr, "[REALCAR] '%s': not a car the game knows\n", nm); return 0; }
+    return mem;
+}
+
+static void rc_bad(const char *nm)
+{
+    strncpy(s_rc_bad[s_rc_badn % 16], nm, 15); s_rc_bad[s_rc_badn % 16][15] = 0; s_rc_badn++;
+    s_ghosts.rc_failed++;
+}
+
+static void rc_frame(uint32_t mgr, float now)
+{
+    int k, r, i;
+    uint32_t key0 = s_pc_player, key2 = s_ghosts.ls_runs, shown = 0;
+    if (key0 != s_rc_key[0] || mgr != s_rc_key[1] || key2 != s_rc_key[2]) {   /* a new level */
+        memset(s_rc, 0, sizeof s_rc);
+        for (r = 0; r < RC_POOL; r++) s_rc[r].slot = -1;
+        s_rc_key[0] = key0; s_rc_key[1] = mgr; s_rc_key[2] = key2;
+        s_rc_next = 0.0f;
+    }
+    for (k = 0; k < MC3_CARS; k++) {
+        struct mc3_car *c = &s_ghosts.car[k];
+        char nm[16]; const char *name = 0;
+        nm[0] = 0;
+        if (c->veh && s_ghosts.rc_on) {
+            uint32_t n = s_ghosts.n > MC3_GHOSTS ? MC3_GHOSTS : s_ghosts.n;
+            for (i = 0; i < (int)n; i++) {
+                struct mc3_ghost g = s_ghosts.g[i];
+                if ((g.on == 1u ? 0x80000000u + (uint32_t)i : g.on) == c->id) break;
+            }
+            if (i < (int)n) { memcpy(nm, s_ghosts.gname[i], 16); nm[15] = 0; if (rc_name_ok(nm)) name = nm; }
+        }
+        for (r = 0; r < RC_POOL; r++) if (s_rc[r].slot == k) break;
+        if (r < RC_POOL && (!name || strcmp(s_rc[r].name, name) || !rc_valid(r))) {   /* not this slot's any more */
+            if (rc_valid(r)) rc_show(s_rc[r].car, 0u); else s_rc[r].veh = s_rc[r].car = 0;
+            s_rc[r].slot = -1; r = RC_POOL;
+        }
+        s_ghosts.rc_slot[k] = 0;
+        if (!name) continue;
+        if (r == RC_POOL) {                                  /* one of this model kept from before */
+            for (r = 0; r < RC_POOL; r++)
+                if (s_rc[r].slot < 0 && s_rc[r].veh && !strcmp(s_rc[r].name, name) && rc_valid(r)) break;
+            if (r < RC_POOL) { s_rc[r].slot = k; rc_show(s_rc[r].car, 1u); }
+        }
+        if (r == RC_POOL && now >= s_rc_next) {             /* or a new one */
+            int b, nb = s_rc_badn < 16 ? s_rc_badn : 16;
+            for (b = 0; b < nb; b++) if (!strcmp(s_rc_bad[b], name)) break;
+            if (b == nb) {
+                for (r = 0; r < RC_POOL; r++) if (!s_rc[r].veh) break;
+                if (r == RC_POOL)                            /* full: an unused one is given up (hidden, not freed) */
+                    for (r = 0; r < RC_POOL; r++) if (s_rc[r].slot < 0) break;
+                if (r < RC_POOL) {
+                    uint32_t rec, res = 0xE2u;
+                    s_rc_next = now + 0.5f;
+                    if (s_rc[r].veh && rc_valid(r)) rc_show(s_rc[r].car, 0u);
+                    s_rc[r].veh = s_rc[r].car = 0; s_rc[r].slot = -1;
+                    rec = rc_record(name);
+                    if (rec) res = rc_build_rec(rec);
+                    s_ghosts.rc_last = res;
+                    fprintf(stderr, "[REALCAR] slot %d '%s': build %X, vehicle %08X, car %08X\n", k, name, res, s_rcb_veh, s_rcb_car);
+                    if (res == 1u) {
+                        s_rc[r].veh = s_rcb_veh; s_rc[r].car = s_rcb_car; s_rc[r].slot = k;
+                        memcpy(s_rc[r].name, name, 16);
+                        s_ghosts.rc_built++;
+                        if (!rc_valid(r)) {
+                            fprintf(stderr, "[REALCAR] built car doesn't look right: vt %08X %08X\n", MEM32(s_rcb_car), MEM32(s_rcb_car + 8u));
+                            s_rc[r].veh = s_rc[r].car = 0; s_rc[r].slot = -1; r = RC_POOL; rc_bad(name);
+                        }
+                    } else { r = RC_POOL; rc_bad(name); }
+                }
+            } else r = RC_POOL;
+        }
+        if (r >= RC_POOL || s_rc[r].slot != k) continue;    /* the borrowed traffic car shows meanwhile */
+        {   /* the slot's matrix (right, up, forward, position), on the real car */
+            uint32_t car = s_rc[r].car;
+            float s = (s_ghosts.rc_flip & 1u) ? -1.0f : 1.0f;
+            int q;
+            for (q = 0; q < 3; q++) MEMF(car + 0xA0u + 4u * (uint32_t)q) = s * s_car_cur[k][q];
+            for (q = 3; q < 6; q++) MEMF(car + 0xA0u + 4u * (uint32_t)q) = s_car_cur[k][q];
+            for (q = 6; q < 9; q++) MEMF(car + 0xA0u + 4u * (uint32_t)q) = s * s_car_cur[k][q];
+            MEMF(car + 0xC4u) = s_car_cur[k][9];
+            MEMF(car + 0xC8u) = s_car_cur[k][10] - s_ghosts.car_yoff + s_ghosts.rc_yoff;
+            MEMF(car + 0xCCu) = s_car_cur[k][11];
+            rc_pose(s_rc[r].veh, car);
+            car_put_far(c->veh);                             /* its traffic car out of sight */
+            s_ghosts.rc_slot[k] = car;
+            shown++;
+        }
+    }
+    for (r = 0; r < RC_POOL; r++)                            /* a car whose slot went away */
+        if (s_rc[r].slot >= 0 && !s_ghosts.car[s_rc[r].slot].veh) {
+            if (rc_valid(r)) rc_show(s_rc[r].car, 0u);
+            s_rc[r].slot = -1;
+        }
+    s_ghosts.rc_shown = shown;
 }
 
 /* ── USB: a transfer cleanup that could never end (the free-roam freeze, 2026-11-11) ──────

@@ -1271,6 +1271,10 @@
         if (u[i] >= 5) { f[i + 223 + n * 2] = o.vx || 0; f[i + 224 + n * 2] = o.vz || 0; }
         f[g + 3] = Math.cos(o.h); f[g + 4] = Math.sin(o.h); u[g + 5] = carKey(id);
         if (u[i] >= 6) u[i + 273 + n] = carKind(o.car);         // their car's kind: the nearest traffic model
+        if (u[i] >= 8) {                                         // v8: their car by its internal name, for a real car of it
+          const nm = /^vp_[a-z0-9_]{2,12}$/.test(o.car || '') ? o.car : '', b8 = new Uint8Array(wasmMemory.buffer, p + 1192 + n * 16, 16);
+          for (let k = 0; k < 16; k++) b8[k] = k < nm.length ? nm.charCodeAt(k) : 0;
+        }
         n++;
       }
       u[i + 17] = n;
@@ -1286,6 +1290,9 @@
         }
       }
       if (u[i] >= 5 && NOCARS && u[i + 114]) u[i + 114] = 0;      // ?CARS=0: arrows and tags only
+      // real cars (table v8 +1188 rc_on): each player with a car drawn in a real car of the model they
+      // chose, built by the game (minimap_ghosts.inc.c rc_frame); ?REALCARS=0 keeps the borrowed traffic cars
+      if (u[i] >= 8) { const want = REALCARS ? 1 : 0; if (u[i + 297] !== want) u[i + 297] = want; }
       // online (the player came in through Play Online; mc3menu.st.online): no pedestrians and
       // no traffic but the other players' cars -- the engine reads it at city load and every
       // frame. Career, Arcade etc. keep their busy city. ?QUIET=0 keeps it busy online too.
@@ -1298,6 +1305,7 @@
     // car, the player's id, x y z (where the game draws it), forward row x z, ...; +888 solid
     // (0: the cars cannot be hit), +892 each ghost's velocity x z.
     const NOCARS = new URLSearchParams(location.search).get('CARS') === '0';
+    const REALCARS = new URLSearchParams(location.search).get('REALCARS') !== '0';
     const LOUD = new URLSearchParams(location.search).get('QUIET') === '0';
     const carKey = id => (id >>> 0) > 1 ? (id >>> 0) : 2;       // never 0 (unused) or 1 (an older page's 'on')
     // The kind of car a player chose, from its name in their position frames (vp_silverado_ss_04,

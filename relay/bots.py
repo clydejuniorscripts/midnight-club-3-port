@@ -70,13 +70,15 @@ def route_at(route, s):
             return x0 + (x1 - x0) * f, z0 + (z1 - z0) * f, dx, dz
         s -= L
 
-def frame(bot_id, x, y, z, heading, name, cc="", crew="", vx=0.0, vz=0.0):
-    # ..., 10 bytes of name, 2 of country (ISO 3166), 10 of crew name, velocity x z (units/s)
-    return struct.pack("<4sBIffff10s2s10sff", b"GHST", 1, bot_id, x, y, z, heading,
-                       name.encode()[:10], cc.encode()[:2], crew.encode()[:10], vx, vz)
+def frame(bot_id, x, y, z, heading, name, cc="", crew="", vx=0.0, vz=0.0, car=""):
+    # ..., 10 bytes of name, 2 of country (ISO 3166), 10 of crew name, velocity x z (units/s),
+    # 16 of car (the game's internal name, vp_jetta_03: the page draws a real car of it)
+    return struct.pack("<4sBIffff10s2s10sff16s", b"GHST", 1, bot_id, x, y, z, heading,
+                       name.encode()[:10], cc.encode()[:2], crew.encode()[:10], vx, vz, car.encode()[:16])
 
 STILL = 0                                      # --still N: the first N bots stand still (tests)
 PARK = None                                    # --park X,Z: where they stand (else their route's start)
+CARS = ["vp_jetta_03", "vp_golfr32_04", "vp_eclipse_04", "vp_lancer_04", "vp_350z_04", "vp_srt4_04"]   # --cars a,b,...
 
 async def bot(session, relay, room, k):
     name = NAMES[k] if k < len(NAMES) else f"Bot{k:03d}"
@@ -105,7 +107,7 @@ async def bot(session, relay, room, k):
                         x, z, vx, vz = PARK[0] + 7.0 * k, PARK[1], 1.0, 0.0
                     await ws.send_bytes(frame(bot_id, x, ROAD_Y, z, math.atan2(-vz, -vx), name,
                                               FLAGS[k % len(FLAGS)], CREWS[k % len(CREWS)],
-                                              vx * speed, vz * speed))
+                                              vx * speed, vz * speed, CARS[k % len(CARS)] if CARS else ""))
                     await asyncio.sleep(0.066)
         except Exception as e:                                         # relay restarting, room full, ...
             print(f"{name}: {e!r}; retrying", flush=True)
@@ -119,10 +121,12 @@ async def main():
     ap.add_argument("--near", action="store_true", help="every bot on the streets by the spawn")
     ap.add_argument("--still", type=int, default=0, help="the first N bots stand still (wheels, tag tests)")
     ap.add_argument("--park", default="", help="X,Z where the still bots stand (side by side)")
+    ap.add_argument("--cars", default=None, help="comma-separated car names the bots drive ('' = none sent)")
     a = ap.parse_args()
-    global STILL, PARK
+    global STILL, PARK, CARS
     STILL = max(0, a.still)
     if a.park: PARK = tuple(float(v) for v in a.park.split(","))
+    if a.cars is not None: CARS = [c for c in a.cars.split(",") if c]
     cf = pathlib.Path(__file__).with_name("city_routes.json")
     if not a.near and cf.exists():
         CITY.extend([tuple(p) for p in r] for r in json.loads(cf.read_text())["routes"])
