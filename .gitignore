@@ -31,3 +31,6 @@ build-*/
 # --- OS ---
 Thumbs.db
 .DS_Store
+
+# helper input for tools_pgrep.sh / tools_str.sh
+pat.txt

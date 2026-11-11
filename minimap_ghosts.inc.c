@@ -1,0 +1,723 @@
+/* >>> mc3-web-port: minimap ghosts (installed by install_minimap_ghosts.sh; edit
+ * C:\Games\mc3-web-port\minimap_ghosts.inc.c, not this copy) */
+
+/* ── Other players on the game's own minimap (web port, 2026-11-10) ──────
+ *
+ * The HUD map (hudMapLocal, sub_000B3120) draws the racers' arrows -- in Arcade
+ * Cruise just the local player's -- with sub_000B0A50 (thiscall, ecx = the map,
+ * one pointer argument, ret 4), right after it has put the render state in order
+ * for them. An arrow is sub_000AC700(colour, matrix, scale): a 3x4 matrix with
+ * the WORLD position at +0x24 and the forward row at +0x18 (it points out of the
+ * BACK of a car). Icons that are not the player first pass their position
+ * through this->vtbl[0x90](&pos, ref + 0x24, &pos), ref being the matrix the map
+ * is centred on, and get an outline first (colour +0x90 of the
+ * hudMapLocalShared tunables at [0x4D0620], scale x RacerIconBkgZoomMultiplier
+ * +0x1C).
+ *
+ * Right after the game's own arrows this hook draws one more per remote player,
+ * from the table the page fills (web/index.html, mc3ghost: the players it hears
+ * about on the relay), in the game's own "other humans" colour (+0x30) at the
+ * cruising-hook size (+0xC0), centred on the local player's car matrix
+ * (sub_00291900(0) -> sub_00299A60, as sub_000B0A50 itself gets it). In the
+ * other direction it publishes that matrix's position and forward row -- where
+ * the local player is -- so the page no longer has to hunt for the car in memory.
+ *
+ * Why exactly there (six builds, same day):
+ *  - wrappers around sub_000AF240 (other racers' arrows) and sub_000AE9E0 (the
+ *    icon list's icons) never ran in Arcade Cruise;
+ *  - one around sub_000B28B0 (the map's moving icons) ran and put the arrows in
+ *    the right places, but their colour came and went: in this port
+ *    sub_000AC700's plain-coloured triangle is black whenever the texture state
+ *    has really been applied before it ([0x4D0CA4] = 0 or [0x4D0BB0] dirty:
+ *    black every time, the player's own arrow included) and coloured only on the
+ *    state the title's own arrow draw leaves behind. So the extra arrows are
+ *    drawn on that very state, with nothing touched in between.
+ *
+ * On targets with no page nothing ever fills the table and the hook only
+ * forwards to the generated body. */
+#include <math.h>
+#include <string.h>
+#include <stdio.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#else
+#ifndef EMSCRIPTEN_KEEPALIVE
+#define EMSCRIPTEN_KEEPALIVE
+#endif
+#endif
+
+extern uint32_t nv2a_gl_frame_count(void);
+extern void sub_000B0A50_gen(void);
+extern void sub_000AC700(void);
+extern void sub_00291900(void);
+extern void sub_00299A60(void);
+
+#define MC3_GHOSTS 16
+#define MC3_CARS 8
+struct mc3_ghost { float x, y, z, fx, fz; uint32_t on; };   /* 24 bytes; the page writes these.
+                                                             * on: 0 = unused, else the player's id
+                                                             * (older pages write 1 for everyone) */
+struct mc3_car {            /* 48 bytes; a traffic car standing in for a remote player (see below) */
+    uint32_t veh;           /* +0   the traffic car (guest address), 0 = slot free */
+    uint32_t id;            /* +4   whose it is */
+    float x, y, z;          /* +8   where it is drawn (smoothed) */
+    float hx, hz;           /* +20  its forward row (out of the back, as the game has it) */
+    float vx, vy, vz;       /* +28  its velocity */
+    uint32_t age;           /* +40  frames it has been this player's car */
+    uint32_t type;          /* +44  the traffic car's type object */
+};
+static struct mc3_ghost_table {
+    uint32_t version;       /* +0   5 */
+    uint32_t calls;         /* +4   times the map drew its racer arrows */
+    uint32_t drawn;         /* +8   arrows drawn here for other players */
+    uint32_t self_seq;      /* +12  bumps whenever self[] is refreshed */
+    float    self[8];       /* +16  the local car: x y z, forward row x y z, arrow scale, 1 */
+    float    dbg[4];        /* +48  diagnosis: the argument, the player object, the map, the car matrix (as numbers) */
+    uint32_t per_frame;     /* +64  arrow passes in the previous frame */
+    uint32_t n;             /* +68  ghosts in use */
+    struct mc3_ghost g[MC3_GHOSTS];   /* +72 */
+    /* -- cars in the world (version 5); the page may change the first five -- */
+    uint32_t cars_on;       /* +456 1 = give remote players a car in the world */
+    float    car_yoff;      /* +460 added to a player's height (their car's origin vs a traffic car's) */
+    float    car_rin;       /* +464 a player this close to the local car gets a car */
+    float    car_rout;      /* +468 ... and loses it beyond this */
+    float    car_omega;     /* +472 how tightly a car follows its player (1/s) */
+    uint32_t car_n;         /* +476 cars in use */
+    uint32_t car_claims;    /* +480 traffic cars taken so far */
+    uint32_t car_releases;  /* +484 ... given back */
+    uint32_t car_knocks;    /* +488 ... knocked off by the local player */
+    uint32_t car_frames;    /* +492 frames this ran */
+    uint32_t car_pool;      /* +496 traffic cars alive at the last look */
+    uint32_t car_mgr;       /* +500 the traffic manager */
+    struct mc3_car car[MC3_CARS];     /* +504 */
+    uint32_t car_solid;     /* +888 1 = the cars can be hit (see below); the page may change it */
+    float    gvel[MC3_GHOSTS][2];     /* +892 each ghost's velocity x z, units/s (the page writes these) */
+    uint32_t arrow_mode;    /* +1020 minimap arrows, for diagnosis: bit 0 = no outline */
+    float    arrow_lift;    /* +1024 ... the fill's height above its outline (map units) */
+    uint32_t quiet;         /* +1028 online: no pedestrians (at city load) and no traffic but
+                             *       the other players' cars; the page sets it */
+    uint32_t quiet_target;  /* +1032 traffic cars the city is told to keep (diagnosis) */
+    uint32_t quiet_removed; /* +1036 traffic cars taken off the streets */
+    uint32_t peds_skipped;  /* +1040 city loads without pedestrians */
+    uint32_t peds_far;      /* +1044 pedestrian updates given a viewer outside the city */
+} s_ghosts = { .version = 5, .cars_on = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
+               .car_omega = 10.0f };
+
+EMSCRIPTEN_KEEPALIVE void *web_ghost_table(void) { return &s_ghosts; }
+static void quiet_targets(void);   /* online: empty streets (below) */
+
+static uint32_t ghost_f2u(float f) { union { float f; uint32_t u; } v; v.f = f; return v.u; }
+static float ghost_u2f(uint32_t u) { union { float f; uint32_t u; } v; v.u = u; return v.f; }
+/* guest RAM (the title's heap) or a thread's stack: somewhere a matrix can be */
+static int ghost_va_ok(uint32_t va)
+{
+    return (va >= 0x00010000u && va < 0x10000000u) || (va >= 0x80000000u && va < 0x88000000u);
+}
+
+/* One arrow at a world position, as the game draws a racer's. */
+static void ghost_arrow(uint32_t map, uint32_t ref, uint32_t fill, uint32_t outline,
+                        uint32_t scale_bits, const struct mc3_ghost *g)
+{
+    uint32_t sp0 = g_esp, m, params = MEM32(0x004D0620u);
+    float zoom = params ? MEMF(params + 0x1Cu) : 1.0f;
+
+    g_esp -= 0x40;                       /* the 3x4 matrix, on the guest stack */
+    m = g_esp;
+    MEMF(m + 0x00) = g->fz;  MEMF(m + 0x04) = 0.0f; MEMF(m + 0x08) = -g->fx;   /* right */
+    MEMF(m + 0x0C) = 0.0f;   MEMF(m + 0x10) = 1.0f; MEMF(m + 0x14) = 0.0f;     /* up */
+    MEMF(m + 0x18) = g->fx;  MEMF(m + 0x1C) = 0.0f; MEMF(m + 0x20) = g->fz;    /* forward */
+    MEMF(m + 0x24) = g->x;   MEMF(m + 0x28) = g->y; MEMF(m + 0x2C) = g->z;     /* position */
+
+    {   /* this->vtbl[0x90](&pos, ref + 0x24, &pos); the callee pops its arguments */
+        uint32_t saved = g_esp;
+        uint32_t target = MEM32(MEM32(map) + 0x90u);
+        recomp_func_t fn = recomp_lookup_manual(target);
+        if (!fn)
+            fn = recomp_lookup(target);
+        if (!fn) {                       /* no such function: draw nothing rather than garbage */
+            g_esp = sp0;
+            return;
+        }
+        PUSH32(g_esp, m + 0x24u);
+        PUSH32(g_esp, ref + 0x24u);
+        PUSH32(g_esp, m + 0x24u);
+        g_ecx = map;
+        PUSH32(g_esp, 0x000AF2B1u);
+        fn();
+        g_esp = saved;                   /* whatever it did, the matrix is still at m */
+    }
+
+    if (!(s_ghosts.arrow_mode & 1u)) {
+    PUSH32(g_esp, ghost_f2u(ghost_u2f(scale_bits) * zoom));   /* the outline */
+    PUSH32(g_esp, m);
+    PUSH32(g_esp, outline);
+    g_ecx = map;
+    PUSH32(g_esp, 0x000AF2CDu);
+    sub_000AC700();
+    }
+
+    g_esp = m;
+    MEMF(m + 0x28) += s_ghosts.arrow_lift;
+    PUSH32(g_esp, scale_bits);                                /* the arrow */
+    PUSH32(g_esp, m);
+    PUSH32(g_esp, fill);
+    g_ecx = map;
+    PUSH32(g_esp, 0x000AF2E3u);
+    sub_000AC700();
+
+    g_esp = sp0;
+    s_ghosts.drawn++;
+}
+
+void sub_000B0A50(void)
+{
+    static uint32_t seen_map[4], seen_frame[4], next_slot;
+    static uint32_t cur_frame = 0xFFFFFFFFu, cur_calls;
+    uint32_t map = g_ecx, arg = MEM32(g_esp + 0x04u);
+    uint32_t frame = nv2a_gl_frame_count();
+    int first = 1, i;
+
+    if (frame != cur_frame) { s_ghosts.per_frame = cur_calls; cur_calls = 0; cur_frame = frame; }
+    cur_calls++;
+    s_ghosts.calls++;
+
+    /* once per map per frame */
+    for (i = 0; i < 4; i++)
+        if (seen_map[i] == map) { first = seen_frame[i] != frame; seen_frame[i] = frame; break; }
+    if (i == 4) { seen_map[next_slot & 3] = map; seen_frame[next_slot & 3] = frame; next_slot++; }
+
+    sub_000B0A50_gen();                  /* the game's own arrows; pops its argument */
+
+    if (first && ghost_va_ok(map)) {
+        uint32_t ebx0 = g_ebx, esi0 = g_esi, edi0 = g_edi, ebp0 = g_ebp, esp0 = g_esp;
+        uint32_t eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
+        uint32_t params = MEM32(0x004D0620u), player, mtx = 0;
+
+        PUSH32(g_esp, 0);                /* the local player (cdecl) and its car matrix */
+        PUSH32(g_esp, 0x000B0A83u);
+        sub_00291900();
+        player = g_eax;
+        g_esp = esp0;
+        if (ghost_va_ok(player)) {
+            g_ecx = player;
+            PUSH32(g_esp, 0x000B0A8Du);
+            sub_00299A60();
+            mtx = g_eax;
+            g_esp = esp0;
+        }
+        s_ghosts.dbg[0] = (float)arg; s_ghosts.dbg[1] = (float)player;
+        s_ghosts.dbg[2] = (float)map; s_ghosts.dbg[3] = (float)mtx;
+
+        if (ghost_va_ok(mtx)) {
+            quiet_targets();
+            s_ghosts.self[0] = MEMF(mtx + 0x24u); s_ghosts.self[1] = MEMF(mtx + 0x28u);
+            s_ghosts.self[2] = MEMF(mtx + 0x2Cu);
+            s_ghosts.self[3] = MEMF(mtx + 0x18u); s_ghosts.self[4] = MEMF(mtx + 0x1Cu);
+            s_ghosts.self[5] = MEMF(mtx + 0x20u);
+            s_ghosts.self[6] = params ? MEMF(params + 0xC0u) : 0.0f;
+            s_ghosts.self[7] = 1.0f;
+            s_ghosts.self_seq++;
+
+            if (params && s_ghosts.n) {
+                uint32_t n = s_ghosts.n, k;
+                float scale = MEMF(params + 0xC0u);          /* CruisingHookScale */
+                if (!(scale > 0.0f) || !isfinite(scale))
+                    scale = 10.0f;
+                if (n > MC3_GHOSTS) n = MC3_GHOSTS;
+                for (k = 0; k < n; k++) {
+                    struct mc3_ghost gh = s_ghosts.g[k];     /* the page may be writing: take a copy */
+                    if (!gh.on || !isfinite(gh.x) || !isfinite(gh.z) || !isfinite(gh.fx) || !isfinite(gh.fz))
+                        continue;
+                    ghost_arrow(map, mtx, params + 0x30u, params + 0x90u, ghost_f2u(scale), &gh);
+                }
+            }
+        }
+        g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0;
+        g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
+    }
+}
+/* ── Other players as real cars in the world (web port, 2026-11-11) ───────
+ *
+ * The city's traffic ("ambient vehicles") is a pool of 0x21C-byte cars in one array:
+ * the traffic manager is [[0x4CA64C] + 8], its array [mgr + 0x130], count (word)
+ * [mgr + 0x12C]. A car is three objects in one: a world-grid entity at +0 (vtable
+ * 0x416D3C; vtbl[4] returns its matrix), a drawable at +0x10 (vtable 0x416D24; draw =
+ * sub_0006DFB0; it is culled and drawn from the matrix position alone) and a physics
+ * entity at +0x24 (vtable 0x416C90; +0x2C = the word handle of its instance in the
+ * physics level [0x518B78], 0xFFFF = the car is not in the world). Its matrix is a 3x4
+ * at +0x34 (right, up, forward -- which points out of the back, as on the player's car --
+ * and position at +0x58), with the previous frame's at +0x74. Normally a car runs on
+ * rails: sub_00079C30(mgr; car, dt) -> sub_00072170 moves it along its road link
+ * (+0xFC, parameter +0xF0, speed +0xE0), puts the point in +0xC8 and the direction in
+ * +0xD4, rebuilds the matrix from those (sub_000703A0) and tells the physics level
+ * ([0x518B78]->vtbl[0x20](handle)) and the world grid (sub_0028A100([0x519280], car)).
+ * A car the player hits leaves the rails and becomes a physical object (+0x13C set).
+ *
+ * To show a remote player, one of these cars is borrowed: the game keeps running it
+ * on its rails exactly as before (so the traffic behind it keeps flowing -- it just
+ * follows a car nobody sees), and right after each of its updates, and once per frame
+ * for all of them, the matrix is replaced by the remote player's position and heading,
+ * and the level and the grid are told, as the game itself does after moving a car. So
+ * the game draws and lights it like any traffic car, where the other player is.
+ * The second hook, around sub_00079B40 (which takes a car out of the world once its road
+ * position is out of every viewer's range), keeps a borrowed car alive while its unseen
+ * rails position wanders off.
+ *
+ * Collisions are off by default: neither the physics level nor the world grid is told
+ * about the new position, so both still have the car on its rails while the car's own
+ * matrix says otherwise, and nothing ever touches it (with only the level left out, local
+ * traffic still found the car through the grid and crashed into it). Traffic is not the same on any two players'
+ * screens, so a remote player drives straight through local traffic all the time; with
+ * the level told (car_solid = 1, tried 2026-11-11) every such overlap knocks the car off
+ * its rails into a physical wreck (+0x13C) -- about one a minute with three bots -- and
+ * the player has to be given another car. The local player could ram them (it worked),
+ * but one-sided hits are not worth cars exploding off other players at random.
+ *
+ * Positions come from the same table as the minimap arrows (the page fills it from the
+ * relay), smoothed here with a critically damped spring so a car glides between the
+ * network updates. The cars are whatever civilian models the city has loaded. */
+extern void sub_00079C30_gen(void);
+extern void sub_00079B40_gen(void);
+extern void sub_0028A100(void);
+
+#define CAR_VTBL  0x00416D3Cu
+#define CAR_SIZE  0x21Cu
+#define CAR_TIME  0x004FCF28u            /* the game clock the traffic runs on (float seconds) */
+
+static float    s_car_cur[MC3_CARS][12], s_car_prev[MC3_CARS][12];   /* this frame's and last frame's matrix */
+static float    s_car_last_time = -1.0f;
+static struct { float x, y, z, t; } s_car_tgt[MC3_CARS];           /* the last position heard, and when */
+static struct { uint32_t id; float until; } s_car_cool[MC3_CARS];    /* players whose car was just knocked off */
+
+static int car_slot_of(uint32_t veh)
+{
+    int i;
+    if (!veh) return -1;
+    for (i = 0; i < MC3_CARS; i++)
+        if (s_ghosts.car[i].veh == veh) return i;
+    return -1;
+}
+
+/* is this a live traffic car of this manager's pool? */
+static int car_live(uint32_t mgr, uint32_t veh)
+{
+    uint32_t arr, cnt;
+    if (!ghost_va_ok(mgr)) return 0;
+    arr = MEM32(mgr + 0x130u); cnt = MEM16(mgr + 0x12Cu);
+    if (!ghost_va_ok(arr) || cnt == 0 || cnt > 1024) return 0;
+    if (veh < arr || veh >= arr + cnt * CAR_SIZE || (veh - arr) % CAR_SIZE) return 0;
+    return MEM32(veh) == CAR_VTBL && MEM16(veh + 0x2Cu) != 0xFFFFu;
+}
+
+/* tell the physics level where a car is now: level->vtbl[0x20](handle) */
+static void car_tell_level(uint32_t veh)
+{
+    uint32_t sp0 = g_esp, lvl = MEM32(0x00518B78u), handle = MEM16(veh + 0x2Cu);
+    if (handle != 0xFFFFu && ghost_va_ok(lvl) && MEM32(lvl)) {
+        uint32_t target = MEM32(MEM32(lvl) + 0x20u);
+        recomp_func_t fn = recomp_lookup_manual(target);
+        if (!fn) fn = recomp_lookup(target);
+        if (fn) {
+            PUSH32(g_esp, handle);
+            g_ecx = lvl;
+            PUSH32(g_esp, 0x000722F7u);
+            fn();
+        }
+        g_esp = sp0;
+    }
+}
+
+/* tell the world grid (what traffic and the renderer look cars up in) where a car is */
+static void car_tell_grid(uint32_t veh)
+{
+    uint32_t sp0 = g_esp, grid = MEM32(0x00519280u);
+    if (ghost_va_ok(grid)) {             /* sub_0028A100(grid; car), ret 4 */
+        PUSH32(g_esp, veh);
+        g_ecx = grid;
+        PUSH32(g_esp, 0x00079D0Fu);
+        sub_0028A100();
+        g_esp = sp0;
+    }
+}
+
+/* far below the city: where a borrowed car's physics body, and a spare car, are kept */
+static void car_put_far(uint32_t veh)
+{
+    static const float far_m[12] = { 1, 0, 0,  0, 1, 0,  0, 0, 1,  0, -3000.0f, 0 };
+    int k;
+    for (k = 0; k < 12; k++) {
+        MEMF(veh + 0x34u + 4u * (uint32_t)k) = far_m[k];
+        MEMF(veh + 0x74u + 4u * (uint32_t)k) = far_m[k];
+    }
+    MEMF(veh + 0x58u) = MEMF(veh + 0xC8u); MEMF(veh + 0x60u) = MEMF(veh + 0xD0u);   /* under its road */
+    MEMF(veh + 0x98u) = MEMF(veh + 0xC8u); MEMF(veh + 0xA0u) = MEMF(veh + 0xD0u);
+}
+
+/* write a borrowed car's matrix and tell the world, as the game does after moving one.
+ * Collisions off (car_solid 0, the default): its physics body goes far below the city
+ * first -- otherwise it stays on the car's unseen rails, an invisible car to run into --
+ * and the drawn matrix is written after. The world grid gets the drawn position only
+ * online, where there is no other traffic to drive into it. */
+static void car_write(uint32_t veh, int slot)
+{
+    int k;
+    if (!s_ghosts.car_solid) {
+        car_put_far(veh);
+        car_tell_level(veh);
+    }
+    for (k = 0; k < 12; k++) {
+        MEMF(veh + 0x34u + 4u * (uint32_t)k) = s_car_cur[slot][k];
+        MEMF(veh + 0x74u + 4u * (uint32_t)k) = s_car_prev[slot][k];
+    }
+    if (s_ghosts.car_solid || s_ghosts.quiet)
+        car_tell_grid(veh);
+    if (s_ghosts.car_solid)
+        car_tell_level(veh);
+}
+
+/* Online, spare traffic cars are kept out of sight, ready for the next player who comes
+ * near (the city only puts cars on roads as they come into range, so asking it for one
+ * when a player turns up can take a long time if nobody moves). */
+#define CAR_SPARES 2
+static uint32_t s_spare[CAR_SPARES];
+static int spare_of(uint32_t veh)
+{
+    int k;
+    for (k = 0; k < CAR_SPARES; k++) if (veh && s_spare[k] == veh) return k;
+    return -1;
+}
+
+static void car_matrix(float *m, const struct mc3_car *c)
+{
+    m[0] = c->hz;  m[1] = 0.0f;  m[2] = -c->hx;      /* right */
+    m[3] = 0.0f;   m[4] = 1.0f;  m[5] = 0.0f;        /* up */
+    m[6] = c->hx;  m[7] = 0.0f;  m[8] = c->hz;       /* forward (out of the back) */
+    m[9] = c->x;   m[10] = c->y; m[11] = c->z;       /* position */
+}
+
+static void car_free(int slot, int knocked, float now)
+{
+    struct mc3_car *c = &s_ghosts.car[slot];
+    if (knocked) {
+        int k, at = 0;
+        for (k = 0; k < MC3_CARS; k++) {
+            if (s_car_cool[k].id == c->id) { at = k; break; }
+            if (s_car_cool[k].until < s_car_cool[at].until) at = k;
+        }
+        s_car_cool[at].id = c->id; s_car_cool[at].until = now + 4.0f;
+        s_ghosts.car_knocks++;
+    }
+    c->veh = 0; c->id = 0; c->age = 0;
+    s_ghosts.car_releases++;
+}
+
+/* the traffic car to borrow: a plain one on its rails, the farthest from the local
+ * player (the least likely to be looked at as it vanishes), preferring car-sized ones */
+static uint32_t car_pick(uint32_t mgr, float px, float pz)
+{
+    uint32_t arr = MEM32(mgr + 0x130u), cnt = MEM16(mgr + 0x12Cu), i, best = 0, alive = 0;
+    float best_score = -1.0e30f;
+    for (i = 0; i < cnt; i++) {
+        uint32_t veh = arr + i * CAR_SIZE, type;
+        float dx, dz, score;
+        if (MEM32(veh) != CAR_VTBL || MEM16(veh + 0x2Cu) == 0xFFFFu) continue;
+        alive++;
+        if (MEM32(veh + 0x13Cu) || !MEM32(veh + 0xFCu) || MEM32(veh + 0xC4u) == 1u ||
+            MEM32(veh + 0xECu) || MEM32(veh + 0xA8u) || MEM8(veh + 0xADu) ||
+            MEM8(veh + 0x14Eu) || MEM8(veh + 0x14Bu) >= 0x7Fu) continue;
+        if (car_slot_of(veh) >= 0) continue;
+        type = MEM32(veh + 0x138u);
+        if (!ghost_va_ok(type)) continue;
+        dx = MEMF(veh + 0x58u) - px; dz = MEMF(veh + 0x60u) - pz;
+        score = dx * dx + dz * dz;
+        if (!isfinite(score)) continue;
+        if (MEMF(type + 0x298u) > 2.4f) score -= 1.0e9f;         /* a bus or a truck: only if nothing else */
+        if (score > best_score) { best_score = score; best = veh; }
+    }
+    s_ghosts.car_pool = alive;
+    return best;
+}
+
+/* once per game frame: who has a car, who gets one, where each one is now */
+static void cars_frame(uint32_t mgr, float now)
+{
+    float dt = now - s_car_last_time, px, pz, rin, rout, w;
+    uint32_t n = s_ghosts.n, key[MC3_GHOSTS];
+    struct mc3_ghost gh[MC3_GHOSTS];
+    int i, k, used = 0;
+
+    s_car_last_time = now;
+    if (!(dt > 0.0f)) dt = 0.0f;
+    if (dt > 0.1f) dt = 0.1f;
+    s_ghosts.car_frames++;
+    s_ghosts.car_mgr = mgr;
+    if (n > MC3_GHOSTS) n = MC3_GHOSTS;
+    if (!s_ghosts.cars_on || s_ghosts.self[7] != 1.0f) n = 0;
+    px = s_ghosts.self[0]; pz = s_ghosts.self[2];
+    rin = s_ghosts.car_rin; rout = s_ghosts.car_rout; w = s_ghosts.car_omega;
+    if (!(rin > 10.0f)) rin = 300.0f;
+    if (!(rout > rin)) rout = rin + 40.0f;
+    if (!(w > 0.5f) || w > 60.0f) w = 10.0f;
+
+    for (i = 0; i < (int)n; i++) {       /* the page may be writing: take copies */
+        gh[i] = s_ghosts.g[i];
+        key[i] = gh[i].on == 1u ? 0x80000000u + (uint32_t)i : gh[i].on;
+        if (!isfinite(gh[i].x) || !isfinite(gh[i].y) || !isfinite(gh[i].z) ||
+            !isfinite(gh[i].fx) || !isfinite(gh[i].fz) || (gh[i].fx == 0.0f && gh[i].fz == 0.0f))
+            key[i] = 0;
+    }
+
+    for (k = 0; k < MC3_CARS; k++) {     /* cars in use: still wanted, still there? */
+        struct mc3_car *c = &s_ghosts.car[k];
+        float dx, dz, d2, tx, ty, tz, hx, hz, hl, a, kh;
+        if (!c->veh) continue;
+        if (!car_live(mgr, c->veh)) { car_free(k, 0, now); continue; }      /* the game took it away */
+        if (MEM32(c->veh + 0x13Cu)) { car_free(k, 1, now); continue; }      /* knocked off its rails */
+        for (i = 0; i < (int)n; i++) if (key[i] && key[i] == c->id) break;
+        if (i == (int)n) { car_free(k, 0, now); continue; }                 /* the player left */
+        dx = gh[i].x - px; dz = gh[i].z - pz; d2 = dx * dx + dz * dz;
+        if (d2 > rout * rout) { car_free(k, 0, now); continue; }            /* too far to be seen */
+        key[i] = 0;                      /* this player has a car */
+
+        {   /* where the player is by now: the last position heard, carried on at their
+             * velocity for as long as nothing newer has come (0.35 s at most) */
+            float gvx = s_ghosts.gvel[i][0], gvz = s_ghosts.gvel[i][1], ext;
+            if (!isfinite(gvx) || !isfinite(gvz) || gvx * gvx + gvz * gvz > 200.0f * 200.0f) gvx = gvz = 0.0f;
+            if (gh[i].x != s_car_tgt[k].x || gh[i].y != s_car_tgt[k].y || gh[i].z != s_car_tgt[k].z) {
+                s_car_tgt[k].x = gh[i].x; s_car_tgt[k].y = gh[i].y; s_car_tgt[k].z = gh[i].z; s_car_tgt[k].t = now;
+            }
+            ext = now - s_car_tgt[k].t;
+            if (!(ext > 0.0f)) ext = 0.0f;
+            if (ext > 0.35f) ext = 0.35f;
+            tx = gh[i].x + gvx * ext; ty = gh[i].y + s_ghosts.car_yoff; tz = gh[i].z + gvz * ext;
+        }
+        hl = sqrtf(gh[i].fx * gh[i].fx + gh[i].fz * gh[i].fz);
+        hx = gh[i].fx / hl; hz = gh[i].fz / hl;
+        dx = tx - c->x; dz = tz - c->z;
+        if (dx * dx + dz * dz > 60.0f * 60.0f) {     /* the player jumped (respawn): no glide across town */
+            c->x = tx; c->y = ty; c->z = tz; c->vx = c->vy = c->vz = 0.0f; c->hx = hx; c->hz = hz;
+        } else if (dt > 0.0f) {          /* a critically damped spring towards the player */
+            a = w * w * (tx - c->x) - 2.0f * w * c->vx; c->vx += a * dt; c->x += c->vx * dt;
+            a = w * w * (ty - c->y) - 2.0f * w * c->vy; c->vy += a * dt; c->y += c->vy * dt;
+            a = w * w * (tz - c->z) - 2.0f * w * c->vz; c->vz += a * dt; c->z += c->vz * dt;
+            kh = 8.0f * dt; if (kh > 1.0f) kh = 1.0f;
+            if (c->hx * hx + c->hz * hz < -0.5f) { c->hx = hx; c->hz = hz; }  /* turned right round: no spin */
+            else {
+                c->hx += (hx - c->hx) * kh; c->hz += (hz - c->hz) * kh;
+                hl = sqrtf(c->hx * c->hx + c->hz * c->hz);
+                if (hl > 1.0e-4f) { c->hx /= hl; c->hz /= hl; } else { c->hx = hx; c->hz = hz; }
+            }
+        }
+        memcpy(s_car_prev[k], s_car_cur[k], sizeof s_car_cur[k]);
+        car_matrix(s_car_cur[k], c);
+        c->age++;
+        car_write(c->veh, k);
+        used++;
+    }
+
+    for (i = 0; i < (int)n; i++) {       /* players near enough who have no car yet */
+        float dx, dz, hl;
+        uint32_t veh;
+        struct mc3_car *c;
+        int wait = 0;
+        if (!key[i]) continue;
+        dx = gh[i].x - px; dz = gh[i].z - pz;
+        if (dx * dx + dz * dz > rin * rin) continue;
+        for (k = 0; k < MC3_CARS; k++)   /* just knocked off: not while the local car is still on the spot */
+            if (s_car_cool[k].id == key[i] && s_car_cool[k].until > 0.0f) {
+                if (now < s_car_cool[k].until || dx * dx + dz * dz < 12.0f * 12.0f) wait = 1;
+                else { s_car_cool[k].id = 0; s_car_cool[k].until = 0.0f; }
+            }
+        if (wait) continue;
+        for (k = 0; k < MC3_CARS; k++) if (!s_ghosts.car[k].veh) break;
+        if (k == MC3_CARS) break;
+        veh = car_pick(mgr, px, pz);
+        if (!veh) break;
+        { int sp = spare_of(veh); if (sp >= 0) s_spare[sp] = 0; }   /* a spare no more */
+        c = &s_ghosts.car[k];
+        hl = sqrtf(gh[i].fx * gh[i].fx + gh[i].fz * gh[i].fz);
+        c->veh = veh; c->id = key[i]; c->type = MEM32(veh + 0x138u);
+        c->x = gh[i].x; c->y = gh[i].y + s_ghosts.car_yoff; c->z = gh[i].z;
+        c->hx = gh[i].fx / hl; c->hz = gh[i].fz / hl;
+        c->vx = s_ghosts.gvel[i][0]; c->vz = s_ghosts.gvel[i][1]; c->vy = 0.0f;   /* already moving as its player is */
+        if (!isfinite(c->vx) || !isfinite(c->vz) || c->vx * c->vx + c->vz * c->vz > 200.0f * 200.0f) c->vx = c->vz = 0.0f;
+        s_car_tgt[k].x = gh[i].x; s_car_tgt[k].y = gh[i].y; s_car_tgt[k].z = gh[i].z; s_car_tgt[k].t = now;
+        car_matrix(s_car_cur[k], c);
+        memcpy(s_car_prev[k], s_car_cur[k], sizeof s_car_cur[k]);
+        c->age = 1;
+        car_write(veh, k);
+        s_ghosts.car_claims++;
+        used++;
+    }
+    s_ghosts.car_n = (uint32_t)used;
+}
+
+/* -- Online: empty streets ---------------------------------------------
+ * The traffic manager keeps spawning cars until it has its target, [mgr + 0x68 .. 0x7C]
+ * (one per time of day / mode; 48, 48, 48, 48, 40, 30 in San Diego), in sub_00067450.
+ * Online that target is the borrowed cars plus two spares: the city only puts cars on
+ * roads as they come into range, so the first two cars nobody drives are kept as spares,
+ * out of sight (car_put_far), for the next player who comes near, and every other one is
+ * taken off the street in its own update (sub_000730B0, as the game does with a car out
+ * of everyone's range). Offline the saved targets go back. Traffic cannot simply be
+ * switched off: with the game's "no traffic" option the pool does not exist at all. */
+extern void sub_000730B0(void);
+static uint32_t s_quiet_saved[6], s_quiet_mgr;
+
+static void quiet_targets(void)
+{
+    uint32_t mgr = ghost_va_ok(MEM32(0x004CA64Cu)) ? MEM32(MEM32(0x004CA64Cu) + 8u) : 0;
+    uint32_t want = 0, k, n = s_ghosts.n;
+    float px = s_ghosts.self[0], pz = s_ghosts.self[2], rin = s_ghosts.car_rin;
+    if (!ghost_va_ok(mgr) || MEM16(mgr + 0x12Cu) == 0 || !ghost_va_ok(MEM32(mgr + 0x130u)))
+        return;
+    if (mgr != s_quiet_mgr) {            /* a new city: its own targets */
+        for (k = 0; k < 6; k++) s_quiet_saved[k] = MEM32(mgr + 0x68u + 4u * k);
+        s_quiet_mgr = mgr;
+    }
+    if (!s_ghosts.quiet) {
+        for (k = 0; k < 6; k++)
+            if (MEM32(mgr + 0x68u + 4u * k) != s_quiet_saved[k]) MEM32(mgr + 0x68u + 4u * k) = s_quiet_saved[k];
+        s_ghosts.quiet_target = s_quiet_saved[0];
+        return;
+    }
+    if (!(rin > 10.0f)) rin = 300.0f;
+    if (n > MC3_GHOSTS) n = MC3_GHOSTS;
+    /* The city spawns whenever its target is above zero, whatever it counts: so the target
+     * is zero unless a spare is missing or a nearby player has no car yet. Any car beyond
+     * that is taken away again (sub_00079C30 below). */
+    {
+        uint32_t lacking = 0, spares = 0, c;
+        if (s_ghosts.cars_on && s_ghosts.self[7] == 1.0f)
+            for (k = 0; k < n; k++) {
+                struct mc3_ghost gh = s_ghosts.g[k];
+                float dx = gh.x - px, dz = gh.z - pz;
+                uint32_t key = gh.on == 1u ? 0x80000000u + k : gh.on;
+                if (!gh.on || !isfinite(dx) || !isfinite(dz) || dx * dx + dz * dz > rin * rin) continue;
+                for (c = 0; c < MC3_CARS; c++)
+                    if (s_ghosts.car[c].veh && s_ghosts.car[c].id == key) break;
+                if (c == MC3_CARS) lacking++;
+            }
+        for (c = 0; c < CAR_SPARES; c++)
+            if (s_spare[c] && car_live(mgr, s_spare[c]) && car_slot_of(s_spare[c]) < 0) spares++;
+        want = (lacking || (s_ghosts.cars_on && spares < CAR_SPARES))
+             ? s_ghosts.car_n + CAR_SPARES + lacking : 0u;
+    }
+    for (k = 0; k < 6; k++) MEM32(mgr + 0x68u + 4u * k) = want;
+    s_ghosts.quiet_target = want;
+}
+
+/* sub_00079C30(mgr; car, dt), ret 8: one traffic car's update */
+void sub_00079C30(void)
+{
+    uint32_t mgr = g_ecx, veh = MEM32(g_esp + 0x04u);
+    float now = MEMF(CAR_TIME);
+    int slot;
+
+    if (now != s_car_last_time && (s_ghosts.n || s_ghosts.car_n) && ghost_va_ok(mgr) &&
+        car_live(mgr, veh)) {            /* first car of a new frame, in the city's own pool */
+        uint32_t ebx0 = g_ebx, esi0 = g_esi, edi0 = g_edi, ebp0 = g_ebp, esp0 = g_esp;
+        uint32_t eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
+        cars_frame(mgr, now);
+        g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0;
+        g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
+    }
+
+    sub_00079C30_gen();                  /* the game's own update; pops its arguments */
+
+    slot = car_slot_of(veh);
+    if (slot < 0 && s_ghosts.quiet && car_live(mgr, veh) && !MEM8(veh + 0xADu) && !MEM32(veh + 0xA8u)
+        && MEM32(veh + 0xC4u) != 1u) {  /* online: a car nobody drives has no business on the street */
+        uint32_t ebx0 = g_ebx, esi0 = g_esi, edi0 = g_edi, ebp0 = g_ebp, esp0 = g_esp;
+        uint32_t eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
+        int sp = spare_of(veh), j;
+        if (sp < 0 && !MEM32(veh + 0x13Cu) && MEM32(veh + 0xFCu) && s_ghosts.cars_on)
+            for (j = 0; j < CAR_SPARES; j++)  /* a free spare place (or one whose car is gone) */
+                if (!s_spare[j] || !car_live(mgr, s_spare[j]) || car_slot_of(s_spare[j]) >= 0) {
+                    s_spare[j] = veh; sp = j; break;
+                }
+        if (sp >= 0) {                   /* kept, out of sight and out of the way */
+            car_put_far(veh);
+            car_tell_level(veh);
+        } else {
+            g_ecx = veh;                 /* thiscall, no arguments, ret */
+            PUSH32(g_esp, 0x0006504Bu);
+            sub_000730B0();
+            s_ghosts.quiet_removed++;
+        }
+        g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0;
+        g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
+        return;
+    }
+    if (slot >= 0 && s_ghosts.car[slot].age && !MEM32(veh + 0x13Cu) && MEM16(veh + 0x2Cu) != 0xFFFFu) {
+        uint32_t ebx0 = g_ebx, esi0 = g_esi, edi0 = g_edi, ebp0 = g_ebp, esp0 = g_esp;
+        uint32_t eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
+        car_write(veh, slot);            /* back to where its player is */
+        g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0;
+        g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
+    }
+}
+
+/* Pedestrians, online: none. The city's pedestrians (and traffic) are loaded once, for the
+ * front end's backdrop, so they cannot be left out at load. Every frame sub_0001E5E0 tells
+ * the pedestrian manager ([[0x50115C]]) where each viewer is, sub_00202F30(mgr; viewer index,
+ * the viewer car's 3x4 matrix, ...) -> sub_0028EA90, which places the zones pedestrians
+ * live in from that matrix at once (the matrix is not kept). Online the manager is given a
+ * viewer far outside the city instead: the pedestrians around the player fall out of range
+ * and are taken away, and none are made near any player. */
+extern void sub_00202F30_gen(void);
+void sub_00202F30(void)
+{
+    uint32_t sp0, ret, a1, a3, m;
+    if (!s_ghosts.quiet) {
+        sub_00202F30_gen();
+        return;
+    }
+    sp0 = g_esp;
+    ret = MEM32(sp0); a1 = MEM32(sp0 + 4u); a3 = MEM32(sp0 + 0xCu);
+    g_esp -= 0x40u;                      /* the far viewer's matrix, on the guest stack */
+    m = g_esp;
+    MEMF(m + 0x00) = 1.0f; MEMF(m + 0x04) = 0.0f; MEMF(m + 0x08) = 0.0f;
+    MEMF(m + 0x0C) = 0.0f; MEMF(m + 0x10) = 1.0f; MEMF(m + 0x14) = 0.0f;
+    MEMF(m + 0x18) = 0.0f; MEMF(m + 0x1C) = 0.0f; MEMF(m + 0x20) = 1.0f;
+    MEMF(m + 0x24) = 60000.0f; MEMF(m + 0x28) = -500.0f; MEMF(m + 0x2C) = 60000.0f;
+    PUSH32(g_esp, a3);
+    PUSH32(g_esp, m);
+    PUSH32(g_esp, a1);
+    PUSH32(g_esp, ret);
+    sub_00202F30_gen();                  /* ret 0xC: pops the copy */
+    g_esp = sp0 + 0x10u;                 /* and this call's own ret 0xC */
+    s_ghosts.peds_far++;
+}
+
+/* sub_00203C80 (no arguments): at city load, loads the pedestrians when [[0x507B20] +
+ * 0x108] (the Pedestrians option) is set -- otherwise it takes the game's own "no peds"
+ * path (the manager object is still made, nothing is loaded). Online, it is told the
+ * option is off for the length of the call. */
+extern void sub_00203C80_gen(void);
+void sub_00203C80(void)
+{
+    uint32_t g = MEM32(0x00507B20u);
+    uint8_t was = 0;
+    int quiet = s_ghosts.quiet && ghost_va_ok(g);
+    if (quiet) { was = MEM8(g + 0x108u); MEM8(g + 0x108u) = 0; s_ghosts.peds_skipped++; }
+    sub_00203C80_gen();
+    fprintf(stderr, "[GHOST] city load: pedestrians %s (option %u, manager %08X)\n",
+            quiet ? "skipped (online)" : "as the game says", ghost_va_ok(g) ? MEM8(g + 0x108u) : 0u,
+            ghost_va_ok(MEM32(0x0050115Cu)) ? MEM32(MEM32(0x0050115Cu)) : 0u);
+    if (quiet) MEM8(g + 0x108u) = was;
+}
+
+/* sub_00079B40(mgr; car), ret 4, returns al: takes a car whose road position is out of
+ * every viewer's range out of the world. A borrowed car stays. */
+void sub_00079B40(void)
+{
+    uint32_t veh = MEM32(g_esp + 0x04u);
+    if (car_slot_of(veh) >= 0) {
+        g_eax &= 0xFFFFFF00u;            /* al = 0: nothing removed */
+        g_esp += 8;                      /* ret 4 */
+        return;
+    }
+    sub_00079B40_gen();
+}
+/* <<< mc3-web-port: minimap ghosts */

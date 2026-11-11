@@ -28,6 +28,33 @@
   #disc a { color:var(--amber); cursor:pointer; }
   #discbar { width:100%; height:10px; accent-color:var(--amber); }
   #discstep { color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+  /* Loading progress: a full card while the screen would otherwise be black, then a
+     small strip at the top once the game is drawing, until its main menu is up. */
+  #boot { position:absolute; inset:0; z-index:25; display:none; align-items:center; justify-content:center;
+          background:#000; transition:opacity .6s; }
+  #boot.on { display:flex; }
+  #boot.slim { inset:auto; top:14px; left:50%; transform:translateX(-50%); background:rgba(8,8,10,.86);
+               border:1px solid #2c2c31; border-radius:10px; padding:9px 14px 11px; pointer-events:none; }
+  #boot.gone { opacity:0; }
+  #bootcard { width:min(460px, calc(100vw - 48px)); }
+  #boot.slim #bootcard { width:min(360px, calc(100vw - 64px)); }
+  #boottitle { text-align:center; font:800 24px/1.1 system-ui,sans-serif; letter-spacing:.14em; margin-bottom:26px; }
+  #boottitle span { display:block; margin-top:8px; font-size:12px; letter-spacing:.44em; color:var(--amber); }
+  #bootrow { display:flex; justify-content:space-between; gap:12px; align-items:baseline; margin-bottom:9px; font-size:15px; }
+  #boot.slim #bootrow { font-size:13px; margin-bottom:7px; }
+  #bootpct { color:var(--amber); font-weight:700; font-variant-numeric:tabular-nums; }
+  #bootbar { height:8px; background:#1e1e22; border-radius:99px; overflow:hidden; }
+  #boot.slim #bootbar { height:5px; }
+  #bootbar i { display:block; height:100%; width:0; border-radius:99px; transition:width .35s linear;
+               background:linear-gradient(90deg, var(--amber) 0 40%, #ffd08a 50%, var(--amber) 60% 100%);
+               background-size:200% 100%; animation:bootshine 1.6s linear infinite; }
+  @keyframes bootshine { from { background-position:100% 0; } to { background-position:-100% 0; } }
+  @media (prefers-reduced-motion: reduce) { #bootbar i { animation:none; } }
+  #bootnote { margin-top:12px; min-height:2.8em; text-align:center; color:var(--dim); font-size:13px; }
+  #boot.slim #boottitle, #boot.slim #bootnote { display:none; }
+  #boot.fail #bootbar i { background:#b4432f; animation:none; }
+  #boot.fail #bootnote { color:var(--fg); }
+  #stage:has(#boot.on:not(.slim)) #disc { display:none !important; }
   #keys { max-width:1280px; margin:0 auto; width:100%; color:var(--dim); font-size:13px; }
   #log { max-width:1280px; margin:0 auto; width:100%; height:240px; overflow:auto; background:var(--panel);
          color:#cfcac0; font:12px/1.35 ui-monospace,Consolas,monospace; padding:8px; box-sizing:border-box;
@@ -40,8 +67,16 @@
   <div id="stage">
     <canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
     <button id="go" hidden>Play</button>
+    <div id="boot" role="status" aria-live="polite">
+      <div id="bootcard">
+        <div id="boottitle">MIDNIGHT CLUB 3<span>DUB EDITION</span></div>
+        <div id="bootrow"><span id="bootphase">Getting the game ready…</span><span id="bootpct">0%</span></div>
+        <div id="bootbar"><i></i></div>
+        <div id="bootnote"></div>
+      </div>
+    </div>
     <div id="disc">
-      <p id="discmsg">Looking for your disc…</p>
+      <p id="discmsg">Getting the game ready…</p>
       <label class="pick" id="pick" hidden>Choose your disc image (.iso)<input type="file" id="iso" accept=".iso,.xiso,.img,.bin"></label>
       <p id="discalt"></p>
       <progress id="discbar" max="1" value="0" hidden></progress>
@@ -51,9 +86,11 @@
   <div id="keys">Keys: ←/→ steer · ↑ gas · ↓ brake · A or Space = A · B · X · Y · Enter = Start · Backspace = Back · Q = White · E = Black · or plug in a controller</div>
   <div id="netbar" style="max-width:1280px;margin:0 auto;width:100%;display:flex;gap:8px;align-items:center;color:var(--dim);font-size:13px;">
     <span>Play together:</span>
-    <input id="netroom" placeholder="room code" style="width:120px;background:var(--panel);color:var(--fg);border:1px solid #333;border-radius:4px;padding:4px 6px;">
+    <input id="netroom" placeholder="private room (optional)" title="Blank joins the shared server; a code makes a private room" style="width:160px;background:var(--panel);color:var(--fg);border:1px solid #333;border-radius:4px;padding:4px 6px;">
     <button id="netjoin" style="background:none;border:1px solid var(--amber);color:var(--amber);border-radius:4px;padding:4px 10px;cursor:pointer;">Join room</button>
     <span id="netstatus">offline</span>
+    <span style="flex:1"></span>
+    <button id="playonline" title="Spawn into the driving world (test of the launch primitive)" style="background:var(--amber);border:1px solid var(--amber);color:#111;border-radius:4px;padding:4px 14px;cursor:pointer;font-weight:600;">Play Online</button>
   </div>
   <div id="log"></div>
 </main>
@@ -74,7 +111,9 @@
     logEl.textContent = lines.slice(-400).join('\n');
     logEl.scrollTop = logEl.scrollHeight;
   }
+  let bootLine = null;                     // the loading bar reads the engine's output (below)
   function log(t) {
+    if (bootLine) bootLine(t);
     if (!logAll && NOISE.test(t)) return;
     lines.push(t);
     if (lines.length > 60000) lines.splice(0, 20000);
@@ -83,30 +122,177 @@
   // ?KEY=VALUE&... become the game's environment (MC3_*, RECOMP_* settings).
   const envFromUrl = {};
   for (const [k, v] of new URLSearchParams(location.search)) if (/^[A-Z0-9_]+$/.test(k) && k !== 'KEYS') envFromUrl[k] = v;
+  // Play Online drops straight in: skip the boot intro movies unless the link says otherwise
+  // (MC3_SKIP_MOVIES=0 keeps them). Solo Play keeps the intros unless the site asks to skip.
+  // 2026-11-10: for everyone, not only Play Online — the intro streamed badly and players
+  // took the wait for a hang. The two short logos still play (the game doesn't let them
+  // be skipped); the long intro film is cut as soon as the game accepts it.
+  if (!('MC3_SKIP_MOVIES' in envFromUrl)) envFromUrl.MC3_SKIP_MOVIES = '1';
+  // The engine (mcdub3.wasm, 12 MB compressed) from its edge-cacheable, versioned URL
+  // (serve.py /engine.json). It is warmed into the browser's cache as soon as the page
+  // opens — while the player reads the screen or imports a disc — so Play doesn't wait on
+  // the download. If /engine.json isn't there, the plain mcdub3.wasm is used as before.
+  // ── Loading progress ─────────────────────────────────────────────────
+  // Nobody should sit in front of a black screen wondering whether anything is happening:
+  // from the moment the page opens until the game's main menu is up, #boot says what is
+  // being downloaded and how far along it is. Three stretches, each driven by something real:
+  //   engine  0-25%   bytes of the engine received (mc3boot.engine, from the fetch below)
+  //   start  25-35%   compiling and starting it (no measure exists: eases toward 35%)
+  //   data   35-99%   bytes the game has read from its disc, counted from the engine's own
+  //                   [READ] lines, against what a boot to the menu normally reads (EXPECT)
+  // It is a full card while the screen would be black, shrinks to a strip at the top once
+  // the game is drawing frames (its logos), and goes away a couple of seconds into those
+  // once the pre-download is complete (or at the main menu, game mode 3, if that is first).
+  const mc3boot = window.mc3boot = (function () {
+    const el = document.getElementById('boot'), fill = el.querySelector('#bootbar i');
+    const phaseEl = document.getElementById('bootphase'), pctEl = document.getElementById('bootpct');
+    const noteEl = document.getElementById('bootnote');
+    const EXPECT = 6e6;                    // bytes the game has read by the time its main menu shows (measured: 5.9-8 MB)
+    const st = { phase: 'engine', eng: 0, engTotal: 0, tPhase: performance.now(), t0: performance.now(),
+                 reads: 0, bytes: 0, flips: 0, pct: 0, done: false, failed: null, lastMove: performance.now(), marks: {} };
+    const mark = k => { if (!(k in st.marks)) st.marks[k] = { t: Math.round(performance.now() - st.t0), bytes: st.bytes, reads: st.reads, flips: st.flips }; };
+    function setPhase(p) { if (st.phase !== p) { st.phase = p; st.tPhase = performance.now(); mark(p); } }
+    function show() { if (!st.done) el.classList.add('on'); }
+    function hide() { el.classList.remove('on'); }
+    function fail(msg) { st.failed = msg; el.classList.remove('slim'); el.classList.add('on', 'fail'); phaseEl.textContent = 'The game could not start'; noteEl.textContent = msg; }
+    function engine(got, total) { st.eng = got; st.engTotal = total || st.engTotal; }
+    function pre(got, total) { st.pre = got; st.preTotal = total; }   // the parallel pre-download (below)
+    function finish(why) {
+      if (st.done) return;
+      st.done = true; mark(why || 'menu');
+      // keep counting quietly until the menu, for measurements (mc3boot.st.marks.menu)
+      const iv = setInterval(() => { let m = -1; try { m = Module._web_game_mode(); } catch (_) {}
+        if (m === 3 || performance.now() - st.t0 > 600000) { mark('menu'); bootLine = null; clearInterval(iv); } }, 250);
+      fill.style.width = '100%'; pctEl.textContent = '100%'; phaseEl.textContent = 'Ready';
+      setTimeout(() => el.classList.add('gone'), 400);
+      setTimeout(() => el.remove(), 1200);
+    }
+    const READ = /got=(\d+)/;
+    bootLine = t => {
+      if (t.indexOf('[READ]') >= 0) { const m = READ.exec(t); if (m) { st.reads++; st.bytes += +m[1]; } }
+      else if (t.indexOf('PCRTC_START') >= 0) st.flips++;
+    };
+    function tick() {
+      if (st.done || st.failed) return;
+      const now = performance.now();
+      if (st.phase === 'start' && (st.reads > 0 || (typeof runtimeInitialized !== 'undefined' && runtimeInitialized === true))) setPhase('data');
+      if (st.phase === 'data') {
+        let m = -1; try { m = Module._web_game_mode(); } catch (_) {}
+        if (m === 3) { finish('menu'); return; }
+        if (st.flips >= 10 && !el.classList.contains('slim')) { el.classList.add('slim'); mark('frames'); }
+        // Done as far as downloading goes: the game is on screen and everything it needs
+        // for the menu is here. From this point the picture itself shows it is alive, and a
+        // bar parked at 99% through the logos only looks like a hang.
+        const preOk = st.preTotal ? (st.preEnded || st.pre >= st.preTotal) : st.bytes >= EXPECT * 0.6;
+        if (st.flips >= 120 && preOk) { finish('playing'); return; }
+      }
+      let p, label, note;
+      if (st.phase === 'engine') {
+        p = 25 * (st.engTotal ? Math.min(1, st.eng / st.engTotal) : 0);
+        label = 'Downloading the game…';
+        note = 'The game is downloading — nothing to install.';
+      } else if (st.phase === 'start') {
+        p = 25 + 10 * (1 - Math.exp(-(now - st.tPhase) / 6000));
+        label = 'Starting the game…';
+        note = 'Almost there — starting the game engine.';
+      } else {
+        const rd = st.bytes ? Math.min(1, st.bytes / EXPECT) : 1 - Math.exp(-(now - st.tPhase) / 60000);
+        // with a pre-download running, most of the bar is its real byte count
+        const f = st.preTotal ? 0.6 * Math.min(1, st.pre / st.preTotal) + 0.4 * rd : rd;
+        p = 35 + 64 * f;
+        const preDone = st.preTotal && st.pre >= st.preTotal;
+        label = preDone ? 'Loading the game…' : 'Downloading game data…';
+        const mb = st.preTotal ? Math.round(st.pre / 1e6) + ' of ' + Math.round(st.preTotal / 1e6) + ' MB downloaded. '
+                               : st.bytes ? Math.round(st.bytes / 1e6) + ' MB loaded. ' : '';
+        note = preDone ? 'Download complete — the game is starting up.'
+                       : mb + 'The first visit takes the longest; after that it starts much faster.';
+      }
+      p = Math.min(99, Math.max(st.pct, p));
+      if (p > st.pct + 0.05) st.lastMove = now;
+      if (st.phase === 'data' && !(st.preTotal && st.pre >= st.preTotal) && now - st.lastMove > 20000) note ='Still downloading — the connection to the host is slow right now. Hang tight.';
+      st.pct = p;
+      fill.style.width = p.toFixed(1) + '%';
+      pctEl.textContent = Math.floor(p) + '%';
+      phaseEl.textContent = label; noteEl.textContent = note;
+    }
+    setInterval(tick, 250);
+    return { st, show, hide, fail, engine, pre, setPhase, finish };
+  })();
+  let engineWasm = null, engineJs = null;   // versioned URLs from /engine.json (the script too: see serve.py)
+  // Resolves once the engine is in the browser's cache (or can't be warmed: then the
+  // engine's own loader downloads it). Play waits on it, so the download is shown once
+  // and never runs twice in parallel.
+  // ?ENGINE=next asks for a rebuild that is waiting to be released (serve.py), to try it here
+  const engineReady = fetch('engine.json' + (new URLSearchParams(location.search).get('ENGINE') === 'next' ? '?build=next' : ''), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(async j => {
+    if (!j || !j.wasm) return;
+    engineWasm = j.wasm;
+    engineJs = j.js || null;
+    const r = await fetch(engineWasm);
+    const total = j.size || +r.headers.get('content-length') || 0;   // j.size: decoded bytes, as the reader counts them
+    const rd = r.body.getReader();
+    for (let got = 0;;) { const { done, value } = await rd.read(); if (done) break; got += value.length; mc3boot.engine(got, total); }
+    mc3boot.engine(1, 1);
+  }).catch(() => {});
+  // Pre-download: the pieces of the disc the game reads on its way to the main menu
+  // (serve.py /boot-profile.json), ten at a time, from their edge-cached URLs. The game
+  // asks for the same URLs one after another as it boots; this puts them in the browser's
+  // cache first, so it finds them there instead of waiting on each one.
+  engineReady.then(async () => {
+    let prof = null;
+    try { const r = await fetch('boot-profile.json', { cache: 'no-store' }); if (r.ok) prof = await r.json(); } catch (_) {}
+    if (!prof || !prof.v || !prof.chunks || !prof.chunks.length) return;
+    let next = 0, got = 0;
+    mc3boot.pre(0, prof.bytes);
+    const one = async () => {
+      while (next < prof.chunks.length && !mc3boot.st.done) {
+        const [p, i] = prof.chunks[next++];
+        // the path exactly as the engine's reader spells it, so both hit one cache entry
+        const enc = new URL('/game/' + p, location.origin).pathname.replace(/^\/game\//, '');
+        try {
+          const r = await fetch('/gc/' + prof.v + '/' + i + '/' + enc + '.bin');
+          if (r.ok) { const n = (await r.arrayBuffer()).byteLength; got += n; }   // (not `got += await`: six of these run at once)
+        } catch (_) {}
+        mc3boot.pre(got, prof.bytes);
+      }
+    };
+    await Promise.all(Array.from({ length: 10 }, one));
+    mc3boot.st.preEnded = true;            // every piece was tried: the bar must not wait on a failed one
+    log('[BOOT] pre-downloaded ' + Math.round(got / 1e6) + ' MB of game data');
+  });
   window.Module = {
+    locateFile: (path, prefix) => (engineWasm && path.endsWith('.wasm')) ? engineWasm : (prefix || '') + path,
     preRun: [() => { for (const k in envFromUrl) ENV[k] = envFromUrl[k]; }],
     canvas: document.getElementById('canvas'),
     print: t => log(t),
     printErr: t => log(t),
     setStatus: t => { if (t) statusEl.textContent = t; },
-    onAbort: w => { statusEl.textContent = 'stopped: ' + w; log('ABORT: ' + w); },
+    onAbort: w => { statusEl.textContent = 'stopped: ' + w; log('ABORT: ' + w);
+                    // (the engine needs a 4 GB address range; a tab that has run the game several
+                    // times, or a browser short of memory, can't give it one)
+                    if (!mc3boot.st.done) mc3boot.fail(lines.some(l => l.indexOf('cannot grow the memory') >= 0)
+                      ? 'This browser tab is out of memory for the game. Close this tab and any other copies of the game, then open it again in a new tab.'
+                      : 'The game stopped while loading. Reload the page to try again.'); },
   };
   window.onerror = (m, s, l, c, e) => log('ERROR: ' + m + (e && e.stack ? '\n' + e.stack : ''));
   window.addEventListener('unhandledrejection', ev => log('REJECT: ' + (ev.reason && ev.reason.stack || ev.reason)));
   // ── Input ────────────────────────────────────────────────────────────
-  // PC keyboard: the same layout as the streaming site's Controls panel
-  // (its DEFKEYS; a rebinding saved there under localStorage 'mc3.keys'
-  // is used too when this page shares its origin):
-  //   W gas (Enter too) · S brake · A/D steer · Space = A (handbrake)
-  //   C = Y (camera) · B = B · Q = LB/White · E = RB/Black · R = radio (d-pad →)
-  //   P = Start (pause) · Backspace = Back · arrows = d-pad (menus)
+  // PC keyboard: GTA V's default driving layout. Every Xbox pad input a
+  // keyboard player needs has a key (right stick = free-look is controller-
+  // only in GTA V too — it's the mouse there). key → Xbox button:
+  //   W accelerate (RT) · S brake/reverse (LT) · A/D steer (LX)
+  //   Space handbrake (A) · Enter accept/start (A) · V change view (Y)
+  //   C look behind (B) · Caps Lock special (X) · E horn (Black/RB)
+  //   Q radio wheel (White/LB) · R radio · . next station · , prev station (d-pad)
+  //   H headlights (L3) · P pause (Start) · Backspace back (Back) · arrows = d-pad (menus)
+  // A rebinding saved under localStorage 'mc3.keys' (same origin) still wins.
   // The keys make an Xbox pad here in the page, sent to the game on port 1
   // with any controller on that port (both count, as two hands on one pad).
-  const DEFKEYS = { accel:'KeyW', brake:'KeyS', left:'KeyA', right:'KeyD', hand:'Space', cam:'KeyC',
-                    radio:'KeyR', pause:'KeyP', back:'Backspace', bbtn:'KeyB', lb:'KeyQ', rb:'KeyE' };
+  const DEFKEYS = { accel:'KeyW', brake:'KeyS', left:'KeyA', right:'KeyD', hand:'Space', cam:'KeyV',
+                    radio:'KeyR', pause:'KeyP', back:'Backspace', bbtn:'KeyC', lb:'KeyQ', rb:'KeyE',
+                    xbtn:'CapsLock', accept:'Enter', headlight:'KeyH', radioNext:'Period', radioPrev:'Comma' };
   let KEYS = DEFKEYS;
   // A rebinding: ?KEYS=<JSON> from the site (same shape as DEFKEYS) wins over
-  // this origin's localStorage 'mc3.keys'. Only the 12 known actions, string codes.
+  // this origin's localStorage 'mc3.keys'. Only the known actions, string codes.
   function pickKeys(s) {
     if (!s || typeof s !== 'object') return null;
     const k = {};
@@ -119,28 +305,44 @@
   } catch (_) {
     try { KEYS = pickKeys(JSON.parse(localStorage.getItem('mc3.keys') || 'null')) || DEFKEYS; } catch (__) { KEYS = DEFKEYS; }
   }
-  const keyName = c => ({ Space:'Space', Backspace:'Backspace', Enter:'Enter', ArrowUp:'↑', ArrowDown:'↓', ArrowLeft:'←', ArrowRight:'→' })[c] || String(c).replace(/^(Key|Digit|Numpad)/, '');
+  const keyName = c => ({ Space:'Space', Backspace:'Backspace', Enter:'Enter', CapsLock:'CapsLk', Period:'.', Comma:',', ArrowUp:'↑', ArrowDown:'↓', ArrowLeft:'←', ArrowRight:'→' })[c] || String(c).replace(/^(Key|Digit|Numpad)/, '');
   const held = {};
   let running = false;
   // The game's functions can be called only once its runtime is up (earlier, an assertion aborts it).
   const ready = () => typeof runtimeInitialized !== 'undefined' && runtimeInitialized === true;
-  const GAME_KEYS = new Set([...Object.values(KEYS), 'Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
-  addEventListener('keydown', e => { if (!running) return; held[e.code] = true; if (GAME_KEYS.has(e.code)) e.preventDefault(); });
+  const GAME_KEYS = new Set([...Object.values(KEYS), 'Enter', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+  const typingInField = () => { const t = document.activeElement; return t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName); };
+  addEventListener('keydown', e => { if (!running) return;
+    if (typingInField()) return;                 // a text box is focused — let the player type (don't steal keys for the game)
+    held[e.code] = true; if (GAME_KEYS.has(e.code)) e.preventDefault(); });
   addEventListener('keyup', e => { held[e.code] = false; });
   addEventListener('blur', () => { for (const c in held) held[c] = false; });
 
   const B = { UP: 0x1, DOWN: 0x2, LEFT: 0x4, RIGHT: 0x8, START: 0x10, BACK: 0x20, LTHUMB: 0x40, RTHUMB: 0x80 };
   const v8 = b => b ? Math.round((b.value || (b.pressed ? 1 : 0)) * 255) : 0;
   const ax = (v, inv) => { v = Math.abs(v) < 0.12 ? 0 : v; v = inv ? -v : v; return Math.max(-32768, Math.min(32767, Math.round(v * 32767))); };
+  // Ghost-RE harness: a frame-synced force-pad override. When window.__force is
+  // set, pollPads sends exactly it every frame (reliable input regardless of
+  // key-event timing / render hitches). {up,down,left,right,a,b,x,y,start,back,
+  // gas,brake,steer}. Used by window.mc3h (below) to navigate + drive reliably.
   function keyboardPad() {
+    const F = window.__force;
+    if (F) {
+      let fw = 0;
+      if (F.up) fw|=B.UP; if (F.down) fw|=B.DOWN; if (F.left) fw|=B.LEFT; if (F.right) fw|=B.RIGHT;
+      if (F.start) fw|=B.START; if (F.back) fw|=B.BACK;
+      return [fw, F.a?255:0, F.b?255:0, F.x?255:0, F.y?255:0, 0, 0, F.brake?255:0, F.gas?255:0, Math.round((F.steer||0)*32767), 0,0,0];
+    }
     const k = a => !!held[KEYS[a]], d = c => !!held[c];
     let w = 0;
     if (d('ArrowUp')) w |= B.UP;   if (d('ArrowDown')) w |= B.DOWN;
-    if (d('ArrowLeft')) w |= B.LEFT; if (d('ArrowRight') || k('radio')) w |= B.RIGHT;
-    if (k('pause')) w |= B.START;  if (k('back')) w |= B.BACK;
+    if (d('ArrowLeft') || k('radioPrev')) w |= B.LEFT;
+    if (d('ArrowRight') || k('radio') || k('radioNext')) w |= B.RIGHT;
+    if (k('pause') || d('Escape')) w |= B.START;  if (k('back')) w |= B.BACK;   // Esc pauses too, as in GTA V
+    if (k('headlight')) w |= B.LTHUMB;
     // [buttons, A, B, X, Y, Black, White, LT, RT, LX, LY, RX, RY]
-    return [w, k('hand') ? 255 : 0, k('bbtn') ? 255 : 0, 0, k('cam') ? 255 : 0,
-            k('rb') ? 255 : 0, k('lb') ? 255 : 0, k('brake') ? 255 : 0, (k('accel') || d('Enter')) ? 255 : 0,
+    return [w, (k('hand') || k('accept')) ? 255 : 0, k('bbtn') ? 255 : 0, k('xbtn') ? 255 : 0, k('cam') ? 255 : 0,
+            k('rb') ? 255 : 0, k('lb') ? 255 : 0, k('brake') ? 255 : 0, k('accel') ? 255 : 0,
             ((k('right') ? 1 : 0) - (k('left') ? 1 : 0)) * 32767, 0, 0, 0];
   }
   // A controller: the Gamepad API's standard layout -> an Xbox pad (LB = White, RB = Black).
@@ -165,6 +367,8 @@
         let s = p ? controllerPad(p) : null;
         if (port === 0) s = s ? merge(keyboardPad(), s) : keyboardPad();
         if (s) Module._web_pad_set(port, ...s);
+        // A, B or Start leaves whatever menu is up (see mc3menu.left)
+        if (port === 0 && s && (s[1] || s[2] || (s[0] & 16)) && window.mc3menu) mc3menu.left();
       }
     }
     requestAnimationFrame(pollPads);
@@ -172,10 +376,10 @@
   requestAnimationFrame(pollPads);
   addEventListener('gamepadconnected', e => log('[PAD] ' + e.gamepad.id + ' on port ' + (e.gamepad.index + 1)));
   document.getElementById('keys').textContent =
-    `Keys: ${keyName(KEYS.accel)} gas · ${keyName(KEYS.brake)} brake · ${keyName(KEYS.left)}/${keyName(KEYS.right)} steer · ` +
-    `${keyName(KEYS.hand)} handbrake / A · ${keyName(KEYS.cam)} camera / Y · ${keyName(KEYS.bbtn)} = B · ` +
-    `${keyName(KEYS.lb)}/${keyName(KEYS.rb)} White/Black · ${keyName(KEYS.radio)} radio · ${keyName(KEYS.pause)} pause / Start · ` +
-    `${keyName(KEYS.back)} back · arrows = menus · or plug in a controller`;
+    `GTA V layout — ${keyName(KEYS.accel)} accelerate · ${keyName(KEYS.brake)} brake/reverse · ${keyName(KEYS.left)}/${keyName(KEYS.right)} steer · ` +
+    `${keyName(KEYS.hand)} handbrake · ${keyName(KEYS.accept)} accept/start · ${keyName(KEYS.cam)} camera view · ${keyName(KEYS.bbtn)} look behind · ${keyName(KEYS.xbtn)} special · ` +
+    `${keyName(KEYS.rb)} horn · ${keyName(KEYS.lb)} radio wheel · ${keyName(KEYS.radioPrev)}/${keyName(KEYS.radioNext)} station · ${keyName(KEYS.headlight)} lights · ` +
+    `${keyName(KEYS.pause)} pause · ${keyName(KEYS.back)} back · arrows = menus · or plug in a controller`;
 
   // ── Sound ────────────────────────────────────────────────────────────
   // The game writes 48 kHz s16 stereo frames into a ring in its shared
@@ -248,6 +452,8 @@
   const MC3_SHA = 'd9db63bb99dc04fd2826886ffc1af2fd76886b268ab6f9395d6164c3ed676c82';
   const $ = id => document.getElementById(id);
   let discMode = null;                     // 'opfs' | 'http': the game's WEB_DISC
+  const AUTOSTART = new URLSearchParams(location.search).get('MANUAL') !== '1';
+  if (AUTOSTART) { document.documentElement.classList.add('mc3-auto'); mc3boot.show(); }
   const gb = n => (n / 1e9).toFixed(1) + ' GB';
   async function opfsMc3(create) {
     const root = await navigator.storage.getDirectory();
@@ -268,6 +474,13 @@
     $('discmsg').textContent = msg;
     $('pick').hidden = true;
     $('go').hidden = false;
+    // No Play button: the game starts by itself as soon as a disc is ready. (Sound switches
+    // on at the player's first key press or click — browsers require that.) ?MANUAL=1 keeps
+    // the button and the disc panel, e.g. to import a different disc.
+    if (AUTOSTART) {
+      const kick = () => { const g = $('go'); if (!g || g.hidden) return; if (g.onclick) g.click(); else setTimeout(kick, 50); };
+      setTimeout(kick, 0);
+    }
   }
   const q0 = new URLSearchParams(location.search);
   async function setupDisc() {
@@ -276,6 +489,7 @@
     $('discstep').textContent = '';
     $('discalt').textContent = '';
     if (!navigator.storage || !navigator.storage.getDirectory) {
+      mc3boot.hide();
       $('discmsg').textContent = 'This browser has no private file storage (OPFS); use a current Chrome, Edge or Firefox.';
       return;
     }
@@ -290,15 +504,18 @@
       $('discalt').appendChild(again);
       return;
     }
-    // On this computer (localhost), the server's own extracted disc is used
-    // directly: no picker. The server answers /game only to this computer.
+    // When the server offers its own extracted disc (/game/…), stream it: no
+    // picker. The host serves it to everyone by default; if it is switched to
+    // local-only (serve.py MC3_DISC_LOCAL_ONLY=1) the HEAD below fails for
+    // visitors and they get the disc picker instead.
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
-    if (local && q0.get('DEVISO') !== '1' && await devGameOnServer()) {
-      readyToPlay('http', 'Your disc, on this computer.');
+    if (q0.get('DEVISO') !== '1' && await devGameOnServer()) {
+      readyToPlay('http', local ? 'Your disc, on this computer.' : 'Your disc, streaming from the server.');
       return;
     }
     $('discmsg').textContent = 'Play from your own Midnight Club 3: DUB Edition (USA) disc image. It is copied once into this ' +
                                "browser's private storage (about 3.6 GB) and never leaves this computer.";
+    mc3boot.hide();                        // a disc has to be chosen first: show that, not a progress bar
     $('pick').hidden = false;
     const q = new URLSearchParams(location.search);
     if (q.get('DEVISO') === '1') {
@@ -366,8 +583,12 @@
     // The relay is relay.py (PORT_PLAN s4), a separate hostable service: WS
     // /lan?room=<id> forwards each binary frame to the other players in the
     // room. Default to it on :8090; ?RELAY=ws://host:port overrides.
+    // Default relay: wss://relay.<domain> on the hosted (https) build, ws://host:8090 locally.
+    // (A ws:// URL on an https page is blocked as mixed content, so default to wss there.)
+    const HTTPS = location.protocol === 'https:';
     const RELAY = new URLSearchParams(location.search).get('RELAY')
-                  || ('ws://' + location.hostname + ':8090');
+                  || (HTTPS ? ('wss://relay.' + location.hostname.replace(/^(game|play|www)\./, ''))
+                            : ('ws://' + (location.hostname || 'localhost') + ':8090'));
     const HTTP = RELAY.replace(/^ws/, 'http');
     let ws = null, room = null, count = 0, pollTimer = null;
     let u32 = null, u8 = null, tx = null, rx = null, pump = null;
@@ -410,11 +631,16 @@
       wrt(rx, w, new Uint8Array([n & 0xFF, (n >> 8) & 0xFF])); wrt(rx, w + 2, bytes);
       Atomics.store(u32, wI, (w + 2 + n) >>> 0);
     }
-    function onBinary(data) { const bytes = new Uint8Array(data); for (const cb of listeners) { try { cb(bytes); } catch (_) {} } if (maps()) pushRx(bytes); }
+    function onBinary(data) { const bytes = new Uint8Array(data); for (const cb of listeners) { try { cb(bytes); } catch (_) {} }
+      if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x48 && bytes[2] === 0x53 && bytes[3] === 0x54) return;  // 'GHST' ghost frame — not NIC traffic
+      if (maps()) pushRx(bytes); }
     function openWs() {
-      ws = new WebSocket(RELAY + '/lan?room=' + encodeURIComponent(room)); ws.binaryType = 'arraybuffer';
+      try { ws = new WebSocket(RELAY + '/lan?room=' + encodeURIComponent(room)); }
+      catch (e) { ws = null; log('[NET] relay unavailable (' + RELAY + ')'); status(); return; }
+      ws.binaryType = 'arraybuffer';
       ws.onopen = () => { count = count || 1; log('[NET] joined room "' + room + '"'); status(); };
-      ws.onclose = () => { status(); };
+      // a dropped connection (relay restart, network blip) comes back by itself
+      ws.onclose = () => { status(); const was = ws; setTimeout(() => { if (room && ws === was) openWs(); }, 2500); };
       ws.onerror = () => { log('[NET] relay connection error (' + RELAY + ')'); status(); };
       ws.onmessage = e => { if (typeof e.data !== 'string') onBinary(e.data); };   // 'pong' heartbeats ignored
     }
@@ -426,30 +652,752 @@
         count = r ? r.count : (ws && ws.readyState === 1 ? 1 : 0); status();
       } catch (_) {}
     }
-    function startPump() { if (!pump) pump = setInterval(() => { if (tx || maps()) drainTx(); }, 5); }
+    // The guest "link up" flag follows the join, but a join at page load runs
+    // before the wasm exists; re-assert it from the pump once Module is live.
+    let upSent = false;
+    function ensureUp() { if (upSent || !room) return; try { if (typeof Module !== 'undefined' && Module._web_net_set_up) { Module._web_net_set_up(1); upSent = true; } } catch (_) {} }
+    function startPump() { if (!pump) pump = setInterval(() => { ensureUp(); if (tx || maps()) drainTx(); }, 5); }
     return {
-      join(code) { room = String(code || 'mc3'); if (ws && ws.readyState <= 1) { try { ws.close(); } catch (_) {} } openWs();
+      join(code) { room = String(code || 'mc3'); upSent = false; if (ws && ws.readyState <= 1) { try { ws.close(); } catch (_) {} } openWs();
                    if (pollTimer) clearInterval(pollTimer); pollTimer = setInterval(pollCount, 2000); pollCount();
-                   try { if (Module && Module._web_net_set_up) Module._web_net_set_up(1); } catch (_) {} startPump(); status(); },
+                   ensureUp(); startPump(); status(); },
       send(bytes) { if (ws && ws.readyState === 1) ws.send(bytes); },   // raw, for the transport test
       onFrame(cb) { listeners.push(cb); },
       status, get count() { return count; }, get room() { return room; }, _maps: maps
     };
   })();
-  document.getElementById('netjoin').onclick = () => mc3net.join(document.getElementById('netroom').value.trim() || 'mc3');
-  { const r = new URLSearchParams(location.search).get('ROOM'); if (r) { document.getElementById('netroom').value = r; mc3net.join(r); } }
+  // Everyone joins one shared game server by default, so players find each
+  // other with no setup — it is one virtual LAN for all of them. ?ROOM=<id>
+  // joins a private room instead, and the box (re)joins one by code; private
+  // and hosted servers (a custom ?RELAY=) are a later addition.
+  const DEFAULT_ROOM = 'mc3';
+  document.getElementById('netjoin').onclick = () => mc3net.join(document.getElementById('netroom').value.trim() || DEFAULT_ROOM);
+  { const r = new URLSearchParams(location.search).get('ROOM') || DEFAULT_ROOM;
+    document.getElementById('netroom').value = r; mc3net.join(r); }
+  // Play Online: drive the game's OWN Arcade -> Cruise -> START flow to drop the
+  // player into shared free-roam (San Diego), reusing the real launch
+  // (DoStartRace). Needs an owned car and the main menu on screen. The game mode
+  // reaching 0 (cruise, via Module._web_game_mode) tells us we're in free-roam.
+  const synthKey = (code, down) => window.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code, bubbles: true }));
+  // Wait for a hitch-free window so a short tap isn't dropped inside a render stall.
+  async function waitQuiet(ms = 350, cap = 5000) {
+    const t0 = Date.now(); let last = lines.length, quiet = Date.now();
+    while (Date.now() - t0 < cap) {
+      await new Promise(r => setTimeout(r, 60));
+      const rec = lines.slice(last); last = lines.length;
+      if (rec.some(l => /\[hitch\]/.test(l))) quiet = Date.now();
+      if (Date.now() - quiet > ms) break;
+    }
+  }
+  async function dpad(code) { await waitQuiet(); synthKey(code, true); await new Promise(r => setTimeout(r, 110)); synthKey(code, false); await new Promise(r => setTimeout(r, 650)); }
+  async function confirm() { await waitQuiet(); synthKey('Space', true); await new Promise(r => setTimeout(r, 180)); synthKey('Space', false); await new Promise(r => setTimeout(r, 1400)); }
+  let playBusy = false;
+  async function playOnline() {
+    if (playBusy) return;
+    if (!(typeof Module !== 'undefined' && Module._web_game_mode)) { log('[PLAY] press Play and reach the main menu first'); return; }
+    playBusy = true;
+    const btn = document.getElementById('playonline'); const label = btn.textContent; btn.textContent = 'Starting…'; btn.disabled = true;
+    try {
+      log('[PLAY] launching shared free-roam (San Diego)…');
+      for (let i = 0; i < 5; i++) await dpad('ArrowUp');     // to the top (Career)
+      await dpad('ArrowDown');                               // -> Arcade
+      await confirm();                                       // enter Arcade (defaults to Cruise)
+      // confirm through the cruise config pages to START; stop once mode is cruise (0)
+      for (let i = 0; i < 5 && Module._web_game_mode() !== 0; i++) await confirm();
+      if (Module._web_game_mode() === 0) log('[PLAY] in free-roam — others in room "' + (mc3net.room || 'mc3') + '" will appear once ghosts are wired up');
+      else log('[PLAY] could not reach free-roam (own a car first, and start from the main menu)');
+    } catch (e) { log('[PLAY] ' + (e && e.message || e)); }
+    finally { btn.textContent = label; btn.disabled = false; playBusy = false; }
+  }
+  document.getElementById('playonline').onclick = playOnline;
 
-  document.getElementById('go').onclick = () => {
-    if (!discMode) return;
+  // ── Ghost-RE harness (window.mc3h) ────────────────────────────────────────
+  // Reliable, frame-synced input via the force-pad, plus memory helpers and a
+  // player-car finder. Built to isolate the player car's live transform so we
+  // can broadcast it (ghosts) without fighting flaky key input / render hitches.
+  window.mc3h = (function () {
+    const M = () => (typeof Module !== 'undefined' && Module._web_game_mode) ? Module._web_game_mode() : -1;
+    const base = () => Module._web_mem_base() >>> 0;
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    // Pad built from a force object, sent on a 16ms setInterval (NOT the rAF
+    // pollPads loop, which stalls intermittently in some browsers). This is what
+    // makes menu nav + driving reliable. {up,down,left,right,a,b,x,y,start,back,gas,brake,steer}
+    function padOf(f) { let w = 0; if (f.up) w|=1; if (f.down) w|=2; if (f.left) w|=4; if (f.right) w|=8; if (f.start) w|=16; if (f.back) w|=32;
+      return [w, f.a?255:0, f.b?255:0, f.x?255:0, f.y?255:0, 0, 0, f.brake?255:0, f.gas?255:0, Math.round((f.steer||0)*32767), 0, 0, 0]; }
+    let iv = null;
+    function force(f, ms) { return new Promise(res => {
+      window.__force = f; if (iv) clearInterval(iv);
+      iv = setInterval(() => { try { Module._web_pad_set(0, ...padOf(f)); } catch (e) {} }, 16);
+      setTimeout(() => { clearInterval(iv); iv = null; window.__force = null; try { Module._web_pad_set(0, 0,0,0,0,0,0,0,0,0,0,0,0); } catch (e) {} setTimeout(res, 150); }, ms); }); }
+    const down = () => force({ down: true }, 120), up = () => force({ up: true }, 120);
+    const left = () => force({ left: true }, 120), right = () => force({ right: true }, 120);
+    const A = () => force({ a: true }, 220), Bk = () => force({ b: true }, 220);
+    const Start = () => force({ start: true }, 220), drive = ms => force({ gas: true }, ms), brake = ms => force({ brake: true }, ms);
+    const f32 = () => new Float32Array(wasmMemory.buffer);
+    const vec = va => { const f = f32(), i = (base() + (va >>> 0)) >>> 2; return [f[i], f[i + 1], f[i + 2]]; };
+    // Find the local player car by behaviour: among consistent ground-level movers,
+    // the player is the one that STOPS on brake but MOVES on gas (traffic ignores brake).
+    async function findPlayerCar() {
+      const VA0 = 0x80000000, VA1 = 0x84000000, b = base(), s = (b + VA0) >>> 2, n = (VA1 - VA0) >>> 2;
+      const plaus = v => Number.isFinite(v) && Math.abs(v) > 1 && Math.abs(v) < 2e5;
+      const chg = (a, c) => { const d = Math.abs(c - a); return d > 3 && d < 4000 && plaus(a) && plaus(c); };
+      const readAt = i => { const f = f32(); return [f[s + i], f[s + i + 1], f[s + i + 2]]; };
+      const dxz = (a, c) => Math.hypot(c[0] - a[0], c[2] - a[2]);
+      let snap = f32().slice(s, s + n); await drive(1600); let g = f32(); const cand = [];
+      for (let i = 1; i < n - 2; i++) { if (chg(snap[i], g[s+i]) && chg(snap[i+1], g[s+i+1]) && chg(snap[i+2], g[s+i+2]) && Math.abs(g[s+i+1]) < 60) { cand.push(i); i += 2; } }
+      const b0 = cand.map(readAt); await brake(2600); const b1 = cand.map(readAt);
+      const g0 = cand.map(readAt); await drive(1600); const g1 = cand.map(readAt);
+      const res = cand.map((i, k) => ({ va: (VA0 + i*4) >>> 0, brake: dxz(b0[k], b1[k]), gas: dxz(g0[k], g1[k]), pos: g1[k] }))
+                      .filter(r => r.brake < 40 && r.gas > 50).sort((a, c) => (c.gas - c.brake) - (a.gas - a.brake));
+      return res[0] || null;   // {va, brake, gas, pos}
+    }
+    return { mode: M, base, force, down, up, left, right, A, B: Bk, Start, drive, brake, vec, findPlayerCar };
+  })();
+
+  // ── Ghosts: other players on a minimap radar (MMO feel) ───────────────────
+  // Each client finds its OWN car (mc3h.findPlayerCar), reads x/z every frame,
+  // derives heading from movement, and broadcasts a tiny 'GHST' frame over the
+  // relay (~15 Hz). Everyone draws everyone else on a heading-up radar. No orientation
+  // RE and no cross-session pointer needed — each browser self-locates its car.
+  window.mc3ghost = (function () {
+    const MAGIC = 0x54534847;                 // 'GHST' little-endian
+    const myId = (Math.random() * 0xFFFFFFFF) >>> 0;
+    let myName = (localStorage.getItem('mc3.name') || ((location.hash + location.search).match(/name=([A-Za-z0-9_ ]{1,10})/) || [])[1] || ('Player' + myId.toString(16).slice(0, 2))).toString().replace(/[^A-Za-z0-9_ ]/g, '').trim().slice(0, 10) || 'Player';
+    const others = new Map();                 // id -> {x,y,z,h,name,cc,crew,t,sx,sz}
+    let carVA = 0, rawPos = null, prev = null, myHeading = 0, calibrating = false, outliers = 0;
+    // A position frame: 25 bytes, then the name (10), the country (2 letters, ISO 3166) and
+    // the crew name (10). Older pages send and read only the name; the rest is optional.
+    const JUMP = 1200, NAMELEN = 10, CREWLEN = 10, MSGLEN = 25 + NAMELEN + 2 + CREWLEN;   // reject glitch jumps > JUMP world units
+    // Who the player is to the others: name, country flag and crew, kept in this browser.
+    const lsGet = k => { try { return localStorage.getItem(k) || ''; } catch (_) { return ''; } };
+    const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} };
+    const asFlag = s => { s = String(s || '').toUpperCase().replace(/[^A-Z]/g, ''); return s.length === 2 ? s : ''; };
+    const asCrew = s => String(s || '').replace(/[^A-Za-z0-9_ ]/g, '').trim().slice(0, CREWLEN);
+    let myFlag = asFlag(lsGet('mc3.flag')), myCrew = asCrew(lsGet('mc3.crew'));
+    // Flags are the regional-indicator emoji where the system draws them (not Windows, which
+    // shows the two letters instead: there the letters are shown as they are).
+    const flagEmoji = cc => String.fromCodePoint(0x1F1E6 + cc.charCodeAt(0) - 65, 0x1F1E6 + cc.charCodeAt(1) - 65);
+    const hasFlags = (() => { try { const c = document.createElement('canvas'); c.width = c.height = 24; const x = c.getContext('2d', { willReadFrequently: true });
+      x.font = '18px sans-serif'; x.fillText(flagEmoji('JM'), 0, 18); const d = x.getImageData(0, 0, 24, 24).data;
+      for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 40 && (Math.abs(d[i] - d[i + 1]) > 40 || Math.abs(d[i + 1] - d[i + 2]) > 40)) return true; } catch (_) {} return false; })();
+    const flagText = cc => cc ? (hasFlags ? flagEmoji(cc) : cc) : '';
+    // Flag pictures: flagpedia.net's public-domain icons, served from /flags/<cc>.png (40 px
+    // wide). They are what a player's flag looks like wherever there is room for a picture
+    // (name tags, the full map, the picker), on every system; the emoji / letters are the
+    // text fallback.
+    const flagSrc = cc => '/flags/' + cc.toLowerCase() + '.png';
+    const flagImgs = new Map();
+    const flagImg = cc => { let im = flagImgs.get(cc); if (!im) { im = new Image(); im.src = flagSrc(cc); flagImgs.set(cc, im); } return im; };
+    const nameText = o => (o.crew ? '[' + o.crew + '] ' : '') + (o.name || 'Player');   // the words beside the flag picture
+    // The crew name over a player's head is set in Bungee (a chunky street-sign face, SIL Open
+    // Font License, served from /fonts/), slanted like the game's own titles.
+    const crewFont = document.createElement('style');
+    crewFont.textContent = "@font-face{font-family:'MC3Crew';src:url('/fonts/bungee-latin.woff2') format('woff2');font-display:swap}" +
+      '.mc3-crew{font-family:MC3Crew,Impact,sans-serif;font-weight:400;font-size:15px;letter-spacing:1px;color:#ffb300;' +
+      'display:inline-block;transform:skewX(-10deg);margin-right:6px;' +
+      'text-shadow:2px 2px 0 #7a1d00,-1px -1px 0 #000,1px -1px 0 #000,-1px 1px 0 #000,0 0 8px rgba(0,0,0,.9)}';
+    (document.head || document.documentElement).appendChild(crewFont);
+    // "🇯🇲 [Crew] Name": how a player is written where there is only text
+    const tagText = o => (o.cc ? flagText(o.cc) + ' ' : '') + (o.crew ? '[' + o.crew + '] ' : '') + (o.name || 'Player');
+    // Free-roam = mode 0, but the game also reports 0 while it boots (logos, intro), so it
+    // only counts once the front end (mode 3) has been seen.
+    let sawFront = false;
+    const inRoam = () => { const m = mc3h.mode(); if (m === 3) sawFront = true; return sawFront && m === 0; };
+    // The corner minimap overlay is off by default: the game draws its own minimap while
+    // driving, and a second map on top of it is clutter. ?RADAR=1 turns the overlay back on.
+    // Other players are still on the full map (press M).
+    const RADAR = new URLSearchParams(location.search).get('RADAR') === '1';
+
+    const cv = document.createElement('canvas');
+    cv.id = 'mc3radar'; cv.width = cv.height = 220;
+    // !important beats the game's global `canvas { width:100% }` rule.
+    const st = document.createElement('style');
+    st.textContent = '#mc3radar{position:fixed!important;right:14px!important;bottom:14px!important;' +
+      'width:188px!important;height:188px!important;z-index:40!important;border-radius:50%;' +
+      'background:rgba(6,10,16,.62);box-shadow:0 2px 16px rgba(0,0,0,.6);border:1px solid rgba(255,157,28,.45)}';
+    (document.head || document.documentElement).appendChild(st);
+    (document.body || document.documentElement).appendChild(cv);
+    const ctx = cv.getContext('2d'), cx = 110, cy = 110, R = 100, M0 = 10, MS = 200;  // map square 10..210
+    const showRadar = on => cv.style.setProperty('display', on ? 'block' : 'none', 'important');
+    showRadar(false);
+    // The real in-game San Diego map (extracted from hudmap.xbpf), drawn north-up.
+    const mapImg = new Image(); let mapReady = false;
+    mapImg.onload = () => { mapReady = true; }; mapImg.src = '/hudmap_sd.png';
+    // World -> map calibration (tune live: mc3ghost.cal). Maps world x->u, z->v in 0..1.
+    const cal = { x0: -4000, x1: 4000, z0: -4000, z1: 4000, flipX: false, flipZ: false };
+    function uv(x, z) { let u = (x - cal.x0) / (cal.x1 - cal.x0), v = (z - cal.z0) / (cal.z1 - cal.z0);
+      if (cal.flipX) u = 1 - u; if (cal.flipZ) v = 1 - v; return [u, v]; }
+    function w2c(x, z) { const [u, v] = uv(x, z); return [M0 + u * MS, M0 + v * MS]; }   // radar square
+
+    // ── Immersive: hide the dev chrome so the GAME fills the screen (its menus are in-game) ──
+    const imm = document.createElement('style');
+    // The disc panel stays visible while the player still has to choose/import a disc (the
+    // hosted build never sends the host's disc); it only hides once Play is on offer.
+    imm.textContent = 'header,#keys,#netbar,#log{display:none!important}' +
+      'html.mc3-auto #go,html.mc3-auto #stage:has(#go:not([hidden])) #disc{display:none!important}' +
+      '#stage:has(#go[hidden]) #disc{bottom:auto!important;top:50%!important;transform:translateY(-50%);z-index:30}' +
+      'html,body{margin:0!important;height:100%;overflow:hidden;background:#000}' +
+      'main{margin:0!important;max-width:none!important;padding:0!important;height:100vh}' +
+      '#stage{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;aspect-ratio:auto!important;margin:0!important;border-radius:0!important;background:#000}' +
+      '#canvas{width:100%!important;height:100%!important;object-fit:contain;display:block}' +
+      '#go{position:absolute!important;left:50%!important;top:50%!important;right:auto!important;bottom:auto!important;margin:0!important;transform:translate(-50%,-50%)!important;z-index:30}';
+    (document.head || document.documentElement).appendChild(imm);
+    // Go true full-screen at the player's first key press or click once the game is running
+    // (the Fullscreen API needs a user gesture; the layout above already fills the window).
+    let wentFull = false;
+    const goFull = e => {
+      if (wentFull || !running || (e.type === 'keydown' && (e.code === 'Escape' || typing()))) return;
+      wentFull = true;
+      const el = document.documentElement, rq = el.requestFullscreen || el.webkitRequestFullscreen;
+      // In full screen the browser keeps Esc for itself (it leaves full screen) and the page
+      // never sees the key. Keyboard Lock (Chrome, Edge, Brave) hands a tap of Esc to the
+      // page -- the game's pause menu -- and holding Esc still leaves full screen. Where it
+      // isn't available, Esc leaves full screen as usual and P pauses.
+      const lockEsc = () => { try { if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock(['Escape']).catch(() => {}); } catch (_) {} };
+      if (rq && !document.fullscreenElement) try { const p = rq.call(el); if (p && p.then) p.then(lockEsc).catch(() => {}); else lockEsc(); } catch (_) {}
+    };
+    addEventListener('keydown', goFull, true); addEventListener('pointerdown', goFull, true);
+
+    // ── Full map (press M): the San Diego map + every player, like GTA V's map ──
+    const fw = document.createElement('div');
+    fw.style.cssText = 'position:fixed;inset:0;z-index:50;display:none;background:rgba(2,4,8,.88);align-items:center;justify-content:center;flex-direction:column;gap:12px';
+    const fcv = document.createElement('canvas'); fcv.width = fcv.height = 900;
+    fcv.style.cssText = 'max-width:90vmin;max-height:90vmin;border-radius:12px;box-shadow:0 12px 60px rgba(0,0,0,.7);border:1px solid rgba(255,157,28,.5)';
+    const ftip = document.createElement('div'); ftip.textContent = 'SAN DIEGO  ·  press M to close';
+    ftip.style.cssText = 'color:#ffcf7a;font:600 13px Verdana;letter-spacing:3px';
+    // Name entry — PC players type their name here (keyboard works; the game ignores keys while a field is focused).
+    const nrow = document.createElement('div'); nrow.style.cssText = 'display:flex;align-items:center;gap:8px;color:#9aa6b3;font:600 11px Verdana;letter-spacing:1px';
+    const fname = document.createElement('input'); fname.maxLength = 10; fname.placeholder = 'Your name'; fname.value = myName; fname.autocomplete = 'off'; fname.spellcheck = false;
+    fname.style.cssText = 'width:200px;max-width:60vw;text-align:center;background:rgba(10,14,20,.92);color:#fff;border:1px solid rgba(255,157,28,.55);border-radius:7px;padding:9px 10px;font:14px Verdana;outline:none';
+    fname.oninput = () => { myName = (fname.value.replace(/[^A-Za-z0-9_ ]/g, '').slice(0, 10)) || 'Player'; try { localStorage.setItem('mc3.name', myName); } catch (_) {} };
+    const nlbl = document.createElement('span'); nlbl.textContent = 'YOUR NAME';
+    // Country (shown as a flag) and crew name: both go out with the player's position and
+    // are written next to the name wherever a player is shown.
+    const fieldCss = 'background:rgba(10,14,20,.92);color:#fff;border:1px solid rgba(255,157,28,.55);border-radius:7px;padding:9px 10px;font:14px Verdana;outline:none';
+    const fflag = document.createElement('select'); fflag.title = 'Your country'; fflag.style.cssText = fieldCss + ';width:170px;max-width:40vw';
+    const CODES = ('AD AE AF AG AI AL AM AO AR AS AT AU AW AZ BA BB BD BE BF BG BH BI BJ BM BN BO BR BS BT BW BY BZ CA CD CF CG CH CI CL CM CN CO CR CU CV CW CY CZ ' +
+      'DE DJ DK DM DO DZ EC EE EG ER ES ET FI FJ FM FO FR GA GB GD GE GH GI GL GM GN GQ GR GT GU GW GY HK HN HR HT HU ID IE IL IN IQ IR IS IT JM JO JP KE KG KH KI KM KN KP KR KW KY KZ ' +
+      'LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MG MH MK ML MM MN MO MR MT MU MV MW MX MY MZ NA NE NG NI NL NO NP NR NZ OM PA PE PG PH PK PL PR PS PT PW PY QA RO RS RU RW ' +
+      'SA SB SC SD SE SG SI SK SL SM SN SO SR SS ST SV SY SZ TC TD TG TH TJ TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VG VI VN VU WS XK YE ZA ZM ZW').split(' ');
+    let regionName = cc => cc; try { const dn = new Intl.DisplayNames(['en'], { type: 'region' }); regionName = cc => dn.of(cc) || cc; } catch (_) {}
+    fflag.add(new Option('No flag', ''));
+    for (const [cc, nm] of CODES.map(cc => [cc, regionName(cc)]).sort((a, b) => a[1].localeCompare(b[1]))) fflag.add(new Option((hasFlags ? flagEmoji(cc) + ' ' : '') + nm, cc));
+    fflag.value = myFlag;
+    const fprev = document.createElement('img'); fprev.alt = '';
+    fprev.style.cssText = 'height:22px;border-radius:3px;box-shadow:0 0 0 1px rgba(255,255,255,.25)';
+    const showFlag = () => { if (myFlag) { fprev.src = flagSrc(myFlag); fprev.style.display = ''; } else fprev.style.display = 'none'; };
+    fprev.onerror = () => { fprev.style.display = 'none'; };
+    showFlag();
+    fflag.onchange = () => { myFlag = asFlag(fflag.value); lsSet('mc3.flag', myFlag); showFlag(); };
+    const fcrew = document.createElement('input'); fcrew.maxLength = CREWLEN; fcrew.placeholder = 'Crew name'; fcrew.value = myCrew; fcrew.autocomplete = 'off'; fcrew.spellcheck = false;
+    fcrew.style.cssText = fieldCss + ';width:150px;max-width:36vw;text-align:center';
+    fcrew.oninput = () => { myCrew = asCrew(fcrew.value); lsSet('mc3.crew', myCrew); };
+    nrow.style.flexWrap = 'wrap'; nrow.style.justifyContent = 'center';
+    nrow.append(nlbl, fname, fprev, fflag, fcrew);
+    fw.append(fcv, ftip, nrow); (document.body || document.documentElement).appendChild(fw);
+    const fctx = fcv.getContext('2d'); let mapOpen = false;
+    function toggleMap(on) { mapOpen = (on === undefined) ? !mapOpen : !!on; fw.style.display = mapOpen ? 'flex' : 'none'; }
+    const typing = () => { const t = document.activeElement; return t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName); };
+    addEventListener('keydown', e => {
+      if (e.code === 'KeyM' && !typing()) { e.preventDefault(); e.stopImmediatePropagation(); toggleMap(); }
+      else if (e.code === 'Escape' && mapOpen) { toggleMap(false); held.Escape = false;   // closing the map is not a pause
+                                                 if (typing()) document.activeElement.blur(); }
+    }, true);
+    function drawFull() {
+      const S = 900; fctx.clearRect(0, 0, S, S);
+      if (mapReady) fctx.drawImage(mapImg, 0, 0, S, S); else { fctx.fillStyle = '#0c1016'; fctx.fillRect(0, 0, S, S); }
+      const now = performance.now();
+      const fb = (x, z, color, name, me, cc) => {
+        const [u, v] = uv(x, z); const px = u * S, py = v * S;
+        if (px < -30 || px > S + 30 || py < -30 || py > S + 30) return;
+        if (me) { fctx.save(); fctx.translate(px, py); fctx.rotate(myHeading + Math.PI / 2);
+          fctx.fillStyle = '#ff2e2e'; fctx.strokeStyle = '#fff'; fctx.lineWidth = 3;
+          fctx.beginPath(); fctx.moveTo(0, -17); fctx.lineTo(-11, 12); fctx.lineTo(11, 12); fctx.closePath(); fctx.fill(); fctx.stroke(); fctx.restore(); }
+        else {   // another player: an arrow the way they drive, in the game's own "other humans" yellow
+          fctx.save(); fctx.translate(px, py); fctx.rotate(name + Math.PI / 2);
+          fctx.fillStyle = color; fctx.strokeStyle = '#000'; fctx.lineWidth = 3;
+          fctx.beginPath(); fctx.moveTo(0, -15); fctx.lineTo(-10, 11); fctx.lineTo(10, 11); fctx.closePath(); fctx.fill(); fctx.stroke(); fctx.restore(); }
+      };
+      // the direction of travel on the map: the heading is the car's back row, so the reverse
+      const mapDir = h => Math.atan2(-Math.sin(h) * (cal.flipZ ? -1 : 1), -Math.cos(h) * (cal.flipX ? -1 : 1));
+      for (const [id, o] of others) if (now - o.t <= 3000) fb(o.sx ?? o.x, o.sz ?? o.z, '#ffe83a', mapDir(o.h || 0), false);
+      if (prev) fb(prev[0], prev[2], '#ff2e2e', null, true);
+    }
+
+    // Smoothing: glide prev toward the latest accepted read, and each other toward its
+    // network target — so blips move smoothly instead of skipping on glitchy reads.
+    function smooth() {
+      if (rawPos) { if (!prev) prev = rawPos.slice(); else { prev[0] += (rawPos[0] - prev[0]) * 0.25; prev[2] += (rawPos[2] - prev[2]) * 0.25; prev[1] = rawPos[1]; } }
+      for (const o of others.values()) { if (o.sx === undefined) { o.sx = o.x; o.sz = o.z; } else { o.sx += (o.x - o.sx) * 0.25; o.sz += (o.z - o.sz) * 0.25; } }
+    }
+    // ── The game's OWN minimap (engine hook, recomp_manual.c sub_000AF240) ──
+    // The engine keeps a small table in its memory (Module._web_ghost_table):
+    //   +12 self_seq, +16 self: x y z, forward x y z, scale, is-player  (the engine writes:
+    //       where the game drew the local player's arrow this frame)
+    //   +68 n, +72 n x { x, y, z, forward x, forward z, on }            (this page writes:
+    //       the other players; the game draws an arrow for each on its minimap)
+    // So other players are on the real in-game map, and this page learns its own position
+    // from the game instead of hunting for the car in memory.
+    let gt = 0, selfSeq = -1, selfAt = 0, selfPos = null, selfFwd = null;
+    const GMAX = 16;
+    function table() {
+      if (!gt && typeof Module !== 'undefined' && Module._web_ghost_table && typeof wasmMemory !== 'undefined') {
+        try { gt = Module._web_ghost_table() >>> 0; } catch (_) {}
+      }
+      return gt;
+    }
+    const selfLive = () => !!selfPos && performance.now() - selfAt < 1000;
+    function engineSync() {
+      const p = table(); if (!p) return;
+      const u = new Uint32Array(wasmMemory.buffer), f = new Float32Array(wasmMemory.buffer), i = p >>> 2;
+      const seq = u[i + 3];
+      if (seq !== selfSeq) { selfSeq = seq; selfAt = performance.now(); selfPos = [f[i + 4], f[i + 5], f[i + 6]]; selfFwd = [f[i + 7], f[i + 9]]; }
+      const now = performance.now(), online = !!mc3net.room && inRoam();
+      let n = 0;
+      for (const [id, o] of others) {
+        if (now - o.t > 3000) { others.delete(id); continue; }
+        if (!online || n >= GMAX) continue;
+        const g = (p + 72 + n * 24) >>> 2;
+        // the position as last heard, plus the velocity (table version 5): the engine carries
+        // the car on between updates and smooths it itself, on its own clock
+        f[g] = o.x; f[g + 1] = o.y; f[g + 2] = o.z;
+        if (u[i] >= 5) { f[i + 223 + n * 2] = o.vx || 0; f[i + 224 + n * 2] = o.vz || 0; }
+        f[g + 3] = Math.cos(o.h); f[g + 4] = Math.sin(o.h); u[g + 5] = carKey(id); n++;
+      }
+      u[i + 17] = n;
+      if (u[i] >= 5 && NOCARS && u[i + 114]) u[i + 114] = 0;      // ?CARS=0: arrows and tags only
+      // online (the player came in through Play Online; mc3menu.st.online): no pedestrians and
+      // no traffic but the other players' cars -- the engine reads it at city load and every
+      // frame. Career, Arcade etc. keep their busy city. ?QUIET=0 keeps it busy online too.
+      if (u[i] >= 5) { const q = !!mc3net.room && !LOUD && !!(window.mc3menu && mc3menu.st.online) ? 1 : 0; if (u[i + 257] !== q) u[i + 257] = q; }
+    }
+    // ── Other players' cars in the world (engine hook, version 5 of the table) ──
+    // The engine borrows a traffic car for each player near enough and drives it to the
+    // position written above (see minimap_ghosts.inc.c). From +456: on, y offset, range in,
+    // range out, follow rate, then counters, then 8 cars of 48 bytes from +504: the traffic
+    // car, the player's id, x y z (where the game draws it), forward row x z, ...; +888 solid
+    // (0: the cars cannot be hit), +892 each ghost's velocity x z.
+    const NOCARS = new URLSearchParams(location.search).get('CARS') === '0';
+    const LOUD = new URLSearchParams(location.search).get('QUIET') === '0';
+    const carKey = id => (id >>> 0) > 1 ? (id >>> 0) : 2;       // never 0 (unused) or 1 (an older page's 'on')
+    function carOf(id) {
+      const p = table(); if (!p) return null;
+      const u = new Uint32Array(wasmMemory.buffer), i = p >>> 2; if (u[i] < 5) return null;
+      const key = carKey(id);
+      for (let k = 0; k < 8; k++) { const c = i + 126 + k * 12;
+        if (u[c] && u[c + 1] === key) { const f = new Float32Array(wasmMemory.buffer); return [f[c + 2], f[c + 3], f[c + 4]]; } }
+      return null;
+    }
+    // ── Name tags in the world ──────────────────────────────────────────────
+    // Over the picture, where each other player is: flag, crew, name and distance. The
+    // tag sits over the player's car where the engine has given them one (carOf), else it
+    // marks the spot. It is placed
+    // from the local car's position and heading (the engine hook gives both) as a chase
+    // camera sees it -- a little behind and above the car, looking where it points
+    // (tagCam; the real camera swings a bit in turns, so a tag can sit a little off then).
+    const tagLayer = document.createElement('div');
+    tagLayer.style.cssText = 'position:absolute;inset:0;z-index:15;pointer-events:none;overflow:hidden';
+    document.getElementById('stage').appendChild(tagLayer);
+    const tagEls = new Map();
+    const tagCam = { back: 6.5, up: 2.4, head: 2.2, fov: 60, far: 700 };   // world units; fov = vertical, degrees
+    function drawTags() {
+      const seen = new Set();
+      if (selfLive() && selfFwd && !!mc3net.room && inRoam() && !mapOpen) {
+        const cvs = document.getElementById('canvas'), W = cvs.clientWidth, H = cvs.clientHeight;
+        const ar = (cvs.width || 1280) / (cvs.height || 720);
+        let w = W, h = W / ar; if (h > H) { h = H; w = H * ar; }          // the picture inside the letterbox
+        const ox = (W - w) / 2, oy = (H - h) / 2, f = (h / 2) / Math.tan(tagCam.fov * Math.PI / 360);
+        let rx = selfFwd[0], rz = selfFwd[1]; const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;   // this row points out of the car's back
+        const now = performance.now();
+        for (const [id, o] of others) {
+          if (now - o.t > 3000) continue;
+          const car = carOf(id);                               // the car the game is drawing for this player, if any
+          const dx = (car ? car[0] : (o.sx ?? o.x)) - selfPos[0], dz = (car ? car[2] : (o.sz ?? o.z)) - selfPos[2], dist = Math.hypot(dx, dz);
+          const ahead = -(dx * rx + dz * rz) + tagCam.back, right = dx * rz - dz * rx;
+          if (ahead < 3 || dist > tagCam.far) continue;
+          const sx = ox + w / 2 + (right / ahead) * f;
+          const sy = oy + h / 2 - ((((car ? car[1] : o.y) - selfPos[1]) + tagCam.head - tagCam.up) / ahead) * f;
+          if (sx < ox + 30 || sx > ox + w - 30 || sy < oy + 24 || sy > oy + h - 10) continue;
+          let el = tagEls.get(id);
+          if (!el) {
+            el = document.createElement('div');
+            el.style.cssText = 'position:absolute;left:0;top:0;text-align:center;white-space:nowrap;will-change:transform;' +
+              'font:700 14px/1.15 Verdana,Geneva,sans-serif;color:#fff;text-shadow:0 0 4px #000,0 1px 2px #000,0 0 8px rgba(0,0,0,.8)';
+            el.innerHTML = '<div><img alt="" style="display:none;height:12px;margin-right:5px;vertical-align:-1px;border-radius:2px;box-shadow:0 0 3px #000"><span class="mc3-crew"></span><span></span></div>' +
+              '<div style="font-size:11px;font-weight:600;color:#ffd27a"></div><div style="font-size:10px;line-height:.9;color:#ffe14a">&#9660;</div>';
+            const im = el.firstChild.firstChild;
+            im.onload = () => { im.style.display = ''; el._t = null; };              // the picture is there: drop the text flag
+            im.onerror = () => { im.style.display = 'none'; el._pic = false; el._t = null; };
+            tagLayer.appendChild(el); tagEls.set(id, el);
+          }
+          const im = el.firstChild.firstChild;
+          if (el._cc !== o.cc) { el._cc = o.cc; el._pic = !!o.cc; el._t = null; im.style.display = 'none'; if (o.cc) im.src = flagSrc(o.cc); }
+          const shown = el._pic && im.style.display !== 'none';
+          // flag picture (or its letters), the crew in the crew font, then the name
+          const txt = (shown || !o.cc ? '' : flagText(o.cc) + ' ') + '' + (o.crew || '') + '' + (o.name || 'Player');
+          if (el._t !== txt) { const [pre, crew, nm] = txt.split(''); const sp = el.firstChild.children;
+            sp[1].textContent = crew; sp[1].style.display = crew ? '' : 'none'; sp[2].textContent = pre + nm; el._t = txt; }
+          el.children[1].textContent = Math.round(dist) + ' m';
+          const k = Math.max(0.7, Math.min(1.1, 1.15 - dist / 900));
+          el.style.transform = 'translate(' + sx.toFixed(1) + 'px,' + sy.toFixed(1) + 'px) translate(-50%,-100%) scale(' + k.toFixed(2) + ')';
+          el.style.opacity = dist > tagCam.far * 0.8 ? '0.55' : '1';
+          seen.add(id);
+        }
+      }
+      for (const [id, el] of tagEls) if (!seen.has(id)) { el.remove(); tagEls.delete(id); }
+    }
+    function send() {
+      const eng = selfLive();
+      if ((!carVA && !eng) || !mc3net.room || !inRoam()) return;
+      const p = eng ? selfPos.slice() : mc3h.vec(carVA);
+      if (!p || !Number.isFinite(p[0]) || Math.abs(p[0]) > 2e5) return;
+      if (rawPos) {
+        const d = Math.hypot(p[0] - rawPos[0], p[2] - rawPos[2]);
+        if (d > JUMP) { if (++outliers < 5) return; }         // ignore glitch jumps; accept only if they persist (real respawn)
+        else if (d > 1.5) myHeading = Math.atan2(p[2] - rawPos[2], p[0] - rawPos[0]);
+      }
+      outliers = 0; rawPos = p;
+      const q = prev || p;                                     // broadcast the smoothed position
+      const dv = new DataView(new ArrayBuffer(MSGLEN));
+      dv.setUint32(0, MAGIC, true); dv.setUint8(4, 1); dv.setUint32(5, myId, true);
+      // heading: the car's own forward axis when the game gives it (exactly what the other
+      // side's minimap arrow needs), else the direction of travel
+      const head = eng && selfFwd && (selfFwd[0] || selfFwd[1]) ? Math.atan2(selfFwd[1], selfFwd[0]) : myHeading;
+      dv.setFloat32(9, q[0], true); dv.setFloat32(13, q[1], true); dv.setFloat32(17, q[2], true); dv.setFloat32(21, head, true);
+      for (let k = 0; k < NAMELEN; k++) dv.setUint8(25 + k, myName.charCodeAt(k) || 0);
+      for (let k = 0; k < 2; k++) dv.setUint8(25 + NAMELEN + k, myFlag.charCodeAt(k) || 0);
+      for (let k = 0; k < CREWLEN; k++) dv.setUint8(27 + NAMELEN + k, myCrew.charCodeAt(k) || 0);
+      try { mc3net.send(new Uint8Array(dv.buffer)); } catch (_) {}
+    }
+    function onFrame(bytes) {
+      if (bytes.length < 25) return;
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      if (dv.getUint32(0, true) !== MAGIC) return;
+      const id = dv.getUint32(5, true); if (id === myId) return;
+      let nm = ''; for (let k = 25; k < bytes.length && k < 25 + NAMELEN; k++) { const c = dv.getUint8(k); if (c) nm += String.fromCharCode(c); }
+      const o = others.get(id) || {};                          // keep sx/sz across updates for smoothing
+      const nx = dv.getFloat32(9, true), nz = dv.getFloat32(17, true), tn = performance.now();
+      // velocity, from this position and the one before (smoothed: frames arrive unevenly)
+      if (o.t && tn - o.t > 5 && tn - o.t < 500) { const k = 1000 / (tn - o.t), vx = (nx - o.x) * k, vz = (nz - o.z) * k;
+        if (Math.hypot(vx, vz) < 200) { o.vx = (o.vx || 0) + (vx - (o.vx || 0)) * 0.4; o.vz = (o.vz || 0) + (vz - (o.vz || 0)) * 0.4; } else { o.vx = o.vz = 0; } }
+      else if (!o.t || tn - o.t >= 500) { o.vx = o.vz = 0; }
+      o.x = nx; o.y = dv.getFloat32(13, true); o.z = nz;
+      o.h = dv.getFloat32(21, true); o.name = nm || ('P' + id.toString(16).slice(0, 4)); o.t = performance.now();
+      const str = (at, n) => { let s = ''; for (let k = at; k < at + n && k < bytes.length; k++) { const c = dv.getUint8(k); if (c >= 32 && c < 127) s += String.fromCharCode(c); } return s; };
+      o.cc = asFlag(str(25 + NAMELEN, 2)); o.crew = asCrew(str(27 + NAMELEN, CREWLEN));
+      others.set(id, o);
+      engineSync();                                            // straight to the game, not at the next repaint
+    }
+    function blip(x, z, color, name, me) {
+      const [px, py] = w2c(x, z);
+      if (Math.hypot(px - cx, py - cy) > R + 6) return;             // off the map circle
+      if (me) {
+        ctx.save(); ctx.translate(px, py); ctx.rotate(myHeading + Math.PI / 2);
+        ctx.fillStyle = '#ff2e2e'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(0, -8); ctx.lineTo(-5.5, 6); ctx.lineTo(5.5, 6); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
+      } else {
+        ctx.fillStyle = color; ctx.beginPath(); ctx.arc(px, py, 4, 0, 7); ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,.65)'; ctx.lineWidth = 1; ctx.stroke();
+        if (name) { ctx.fillStyle = 'rgba(235,242,255,.96)'; ctx.font = '9px Verdana'; ctx.textAlign = 'center';
+          ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = 2.5; ctx.strokeText(name, px, py - 6); ctx.fillText(name, px, py - 6); }
+      }
+    }
+    function draw() {
+      requestAnimationFrame(draw);
+      smooth();
+      engineSync();
+      drawTags();
+      if (mapOpen) drawFull();
+      const online = !!mc3net.room && inRoam();
+      showRadar(online && RADAR);
+      if (!online || !RADAR) return;
+      ctx.clearRect(0, 0, 220, 220);
+      ctx.save();
+      ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.clip();        // round minimap
+      if (mapReady) ctx.drawImage(mapImg, M0, M0, MS, MS);
+      else { ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 1; for (const rr of [R, R * .66, R * .33]) { ctx.beginPath(); ctx.arc(cx, cy, rr, 0, 7); ctx.stroke(); } }
+      const now = performance.now();
+      for (const [id, o] of others) { if (now - o.t > 3000) { others.delete(id); continue; } blip(o.sx ?? o.x, o.sz ?? o.z, '#58e0ff', o.name, false); }
+      if (prev) blip(prev[0], prev[2], '#ff2e2e', null, true);
+      ctx.restore();
+      ctx.strokeStyle = 'rgba(255,157,28,.55)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,.72)'; ctx.font = '10px Verdana'; ctx.textAlign = 'left';
+      ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 2.5; ctx.strokeText((others.size + 1) + ' online', 12, 18); ctx.fillText((others.size + 1) + ' online', 12, 18);
+    }
+    async function calibrate() {
+      if (calibrating) return; calibrating = true;
+      log('[GHOST] finding your car (it will move for a few seconds)…');
+      try { const c = await mc3h.findPlayerCar(); if (c && c.va) { carVA = c.va; prev = null; log('[GHOST] tracking your car @ 0x' + c.va.toString(16) + ' — you are now on the radar'); } else log('[GHOST] could not find your car; try driving then run mc3ghost.calibrate()'); }
+      catch (_) {} finally { calibrating = false; }
+    }
+    mc3net.onFrame(onFrame);
+    setInterval(send, 66);
+    requestAnimationFrame(draw);
+    let wasRoam = false;
+    setInterval(() => { const roam = inRoam();
+      // The car hunt (it drives the car for a few seconds) is only for an engine without the
+      // minimap hook; with it the game tells us where the player is.
+      if (roam && !wasRoam && !carVA && !table()) calibrate(); if (!roam) { carVA = 0; prev = null; rawPos = null; } wasRoam = roam; }, 1500);
+    return { others, calibrate, cal, w2c, uv, toggleMap, tagCam, tagText,
+             setFlag(cc) { myFlag = asFlag(cc); fflag.value = myFlag; lsSet('mc3.flag', myFlag); showFlag(); },
+             setCrew(c) { myCrew = asCrew(c); fcrew.value = myCrew; lsSet('mc3.crew', myCrew); },
+             get me() { return { name: myName, cc: myFlag, crew: myCrew }; },
+             get carVA() { return carVA; }, setName(n) { myName = (String(n).replace(/[^A-Za-z0-9_ ]/g, '').slice(0, 10)) || 'Player'; fname.value = myName; try { localStorage.setItem('mc3.name', myName); } catch (_) {} },
+             setMap(src) { mapReady = false; mapImg.src = src; }, get pos() { return prev; }, _id: myId,
+             // the engine hook's state, for checking it: counters, the game's own arrow, what we sent it
+             get engine() { const p = table(); if (!p) return null;
+               const u = new Uint32Array(wasmMemory.buffer), f = new Float32Array(wasmMemory.buffer), i = p >>> 2;
+               return { calls: u[i + 1], drawn: u[i + 2], selfSeq: u[i + 3], self: Array.from(f.slice(i + 4, i + 12)),
+                        lastRgba: Array.from(f.slice(i + 12, i + 16)), perFrame: u[i + 16], n: u[i + 17], live: selfLive(), version: u[i],
+                        cars: u[i] < 5 ? null : { on: u[i + 114], yoff: f[i + 115], rin: f[i + 116], rout: f[i + 117], omega: f[i + 118],
+                          n: u[i + 119], claims: u[i + 120], releases: u[i + 121], knocks: u[i + 122], frames: u[i + 123], pool: u[i + 124], mgr: u[i + 125], solid: u[i + 222], quiet: u[i + 257], target: u[i + 258], removed: u[i + 259], pedsSkipped: u[i + 260], pedsFar: u[i + 261],
+                          list: Array.from({ length: 8 }, (_, k) => { const c = i + 126 + k * 12; return u[c] ? { veh: u[c], id: u[c + 1], pos: [f[c + 2], f[c + 3], f[c + 4]], fwd: [f[c + 5], f[c + 6]], vel: [f[c + 7], f[c + 8], f[c + 9]], age: u[c + 10], type: u[c + 11] } : null; }).filter(Boolean) } }; },
+             // live tuning of the cars: carTune({ on: 0|1, yoff, rin, rout, omega })
+             carTune(o) { const p = table(); if (!p) return false; const u = new Uint32Array(wasmMemory.buffer), f = new Float32Array(wasmMemory.buffer), i = p >>> 2; if (u[i] < 5) return false;
+               if ('on' in o) u[i + 114] = o.on ? 1 : 0; if ('yoff' in o) f[i + 115] = o.yoff; if ('rin' in o) f[i + 116] = o.rin; if ('rout' in o) f[i + 117] = o.rout; if ('omega' in o) f[i + 118] = o.omega; if ('solid' in o) u[i + 222] = o.solid ? 1 : 0;
+               if ('arrowMode' in o) u[i + 255] = o.arrowMode >>> 0; if ('arrowLift' in o) f[i + 256] = o.arrowLift; return true; },
+             carOf };
+  })();
+
+  // ── Menu text: reword the game's own on-screen text ──────────────────────
+  // web/menu-text.json lists the changes:
+  //   { "replace": [ { "from": "Press START to begin", "to": "Welcome to DUB City!" } ] }
+  // The game keeps the text it displays as UTF-16 strings in its heap. Once it is running,
+  // each "from" is looked for there (exact, whole string) and overwritten in place, so the
+  // engine itself draws the new words. In place means "to" cannot be longer than "from"
+  // (shorter is fine); a longer one is skipped and reported in the log.
+  window.mc3text = (function () {
+    const VA0 = 0x80000000, VA1 = 0x84000000;      // the title's heap, where its string tables live
+    const rules = []; let tries = 24, lastMode = -1;
+    const enc = s => Array.from(String(s), c => c.charCodeAt(0));
+    function add(from, to) {
+      from = String(from || ''); to = String(to == null ? '' : to);
+      if (from.length < 3) { log('[TEXT] skipped (too short to match safely): "' + from + '"'); return false; }
+      if (to.length > from.length) { log('[TEXT] skipped, new text is longer than the original (' + to.length + ' > ' + from.length + '): "' + from + '" -> "' + to + '"'); return false; }
+      rules.push({ from, to, f: enc(from), t: enc(to), hits: 0, done: false }); tries = Math.max(tries, 24); return true;
+    }
+    function apply() {
+      const pend = rules.filter(r => !r.done); if (!pend.length) return 0;
+      let base; try { base = Module._web_mem_base() >>> 0; } catch (_) { return 0; }
+      const u16 = new Uint16Array(wasmMemory.buffer, base + VA0, (VA1 - VA0) >>> 1);
+      const first = new Uint8Array(65536); let maxLen = 0;
+      for (const r of pend) { first[r.f[0]] = 1; maxLen = Math.max(maxLen, r.f.length); }
+      let n = 0;
+      for (let i = 0, e = u16.length - maxLen - 1; i < e; i++) {
+        if (!first[u16[i]]) continue;
+        for (const r of pend) {
+          const f = r.f; if (u16[i] !== f[0]) continue;
+          let k = 1; while (k < f.length && u16[i + k] === f[k]) k++;
+          if (k !== f.length || u16[i + k] !== 0) continue;           // whole string only
+          for (let j = 0; j < r.t.length; j++) u16[i + j] = r.t[j];
+          if (r.t.length < f.length) u16[i + r.t.length] = 0;
+          r.hits++; n++; break;
+        }
+      }
+      for (const r of pend) if (r.hits) { r.done = true; log('[TEXT] "' + r.from + '" -> "' + r.to + '" (' + r.hits + ' place' + (r.hits === 1 ? '' : 's') + ')'); }
+      return n;
+    }
+    fetch('menu-text.json', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => {
+      for (const r of (j && j.replace) || []) if (r && r.on !== false) add(r.from, r.to);
+    }).catch(() => {});
+    setInterval(() => {
+      if (!running || !rules.length) return;
+      let m; try { m = Module._web_game_mode(); } catch (_) { return; }
+      if (m !== lastMode) {                       // a new screen may load its text afresh: look again, briefly
+        if (lastMode !== -1) { for (const r of rules) { r.done = false; r.hits = 0; } tries = Math.max(tries, 4); }
+        lastMode = m;
+      }
+      if (tries > 0 && rules.some(r => !r.done)) { tries--; apply(); }
+    }, 3000);
+    return { rules, add, apply };
+  })();
+
+  // ── The game's main menu: "Networking" is "Play Online" ──────────────────
+  // The front end is a Flash movie. Each time a menu is built, its item labels are copied
+  // from the movie's text objects into fixed records (65 UTF-16 chars, zero padded), and
+  // those records are what gets drawn every frame (found 2026-11-10 by editing them live).
+  // So, while the front end is up (game mode 3), this looks for:
+  //   "Networking"        -> "Play Online"   (the movie's text object and any live record;
+  //                                           the submenu's header takes the new name too)
+  //   "Sign-In Failed"    -> blank           (the Xbox Live status line: there is no Xbox Live)
+  //   "Race Editor"       -> blank, and the cursor never rests on that row (hidden mode)
+  //   "Xbox Live" / "Xbox System Link"  -> "Starting..." / blank: what the Networking
+  //                          submenu would offer. A freshly written record with that text
+  //                          means the player just chose Play Online, so instead of leaving
+  //                          them on a dead Xbox Live screen the page backs out and drives
+  //                          the game's own Arcade > Cruise start (shared free-roam, San
+  //                          Diego), and joins the relay room.
+  // A longer replacement is written only where the bytes after the original are padding
+  // (zeros in a record, the allocator's 0xCD fill in a text object); otherwise it is skipped.
+  window.mc3menu = (function () {
+    const VA0 = 0x80000000, VA1 = 0x84000000;
+    const enc = s => Array.from(s, c => c.charCodeAt(0));
+    // t: what a text object gets; rec: what a live record gets (default t). A record is
+    // rewritten to something the game itself never writes, so the next time the game fills
+    // one in (= that menu was just built) it is seen again: ev says which menu that is.
+    const RULES = [
+      { f: enc('Networking'), t: enc('Play Online'), rec: enc('Play Online '), ev: 'main' },
+      { f: enc('Play Online'), rec: enc('Play Online '), ev: 'main', recordOnly: true },
+      { f: enc('Sign-In Failed'), t: enc(' ') },
+      { f: enc('Xbox System Link'), t: enc(' ') },
+      { f: enc('Xbox Live'), t: enc('Starting...'), rec: enc('Loading...'), ev: 'enter' },
+      { f: enc('Starting...'), rec: enc('Loading...'), ev: 'enter', recordOnly: true },
+    ];
+    const RACE_EDITOR = enc('Race Editor'), REC = 0x82;   // records are 65 chars apart; Race Editor follows Networking
+    const first = new Uint8Array(65536); let maxLen = 0;
+    for (const r of RULES) { first[r.f[0]] = 1; maxLen = Math.max(maxLen, r.f.length, (r.t || []).length, (r.rec || []).length); }
+    const st = { hits: 0, entered: 0, lo: 0, hi: 0, busy: false, last: '', mainVA: 0, mainBuilt: 0, cursorVA: 0, skipped: 0 };
+    function scan(lo, hi) {
+      let base; try { base = Module._web_mem_base() >>> 0; } catch (_) { return false; }
+      const u16 = new Uint16Array(wasmMemory.buffer, base + lo, (hi - lo) >>> 1);
+      let entered = false;
+      for (let i = 0, e = u16.length - maxLen - 10; i < e; i++) {
+        if (!first[u16[i]]) continue;
+        for (const r of RULES) {
+          const f = r.f; if (u16[i] !== f[0]) continue;
+          let k = 1; while (k < f.length && u16[i + k] === f[k]) k++;
+          if (k !== f.length || u16[i + k] !== 0) continue;                 // whole string only
+          let z = 0; while (z < 8 && u16[i + f.length + 1 + z] === 0) z++;
+          const record = z === 8;                                           // zero padded: a live label
+          if (r.recordOnly && !record) continue;
+          const t = record ? (r.rec || r.t) : r.t;
+          const grow = t.length - f.length; let ok = true;
+          for (let g = 1; g <= grow && ok; g++) { const c = u16[i + f.length + g]; ok = c === 0 || c === 0xCDCD; }
+          if (!ok) continue;
+          for (let j = 0; j < t.length; j++) u16[i + j] = t[j];
+          u16[i + t.length] = 0;
+          const va = lo + i * 2; st.hits++;
+          if (record) {
+            // the quick scans cover where live labels have turned up (they come and go there)
+            if (!st.lo || va < st.lo) st.lo = va; if (va > st.hi) st.hi = va;
+            if (r.ev === 'enter') entered = true;
+            if (r.ev === 'main') {                       // the main menu was just built
+              st.mainVA = va; st.mainBuilt++; st.mainActive = true;
+              if (!st.busy) st.online = false;           // back at the menu: not online any more
+              // Race Editor is hidden: its label (the next record) goes blank, and the
+              // cursor is moved past the empty row (skipRow below)
+              const q = i + (REC >> 1); let k2 = 0;
+              while (k2 < RACE_EDITOR.length && u16[q + k2] === RACE_EDITOR[k2]) k2++;
+              if (k2 === RACE_EDITOR.length && u16[q + k2] === 0) { u16[q] = 32; u16[q + 1] = 0; }
+            }
+          }
+          break;
+        }
+      }
+      return entered;
+    }
+    const sl = ms => new Promise(r => setTimeout(r, ms));
+    // The menu's cursor is a variable of the Flash movie, "currentselection": the movie
+    // keeps its variables as 16-byte entries { name, value, type (3 = number), previous }.
+    const mem = () => { const base = Module._web_mem_base() >>> 0; return { base, u32: new Uint32Array(wasmMemory.buffer), u8: new Uint8Array(wasmMemory.buffer) }; };
+    function isName(m, va, name) {
+      if (!((va >= VA0 && va < VA1) || (va >= 0x10000 && va < 0x560000))) return false;   // heap, or the game's own image
+      const p = m.base + va; for (let k = 0; k < name.length; k++) if (m.u8[p + k] !== name.charCodeAt(k)) return false;
+      return m.u8[p + name.length] === 0;
+    }
+    const cursorOk = (m, va) => !!va && isName(m, m.u32[(m.base + va) >>> 2], 'currentselection') && m.u32[(m.base + va + 8) >>> 2] === 3;
+    // The same movie (and variable) serves the profile list and the Options menus, so the
+    // variable alone doesn't say which menu is up. The main menu is "active" from the moment
+    // its labels are written (scan, ev 'main') until the player presses A, B or Start, any of
+    // which leaves it (left(), called from the pad loop); coming back writes the labels again.
+    function left() { if (!st.busy) st.mainActive = false; }
+    function cursor() {                                   // the main menu's selected row, or -1 when it isn't the menu on screen
+      if (!st.mainActive) return -1;
+      let m; try { m = mem(); } catch (_) { return -1; }
+      if (!cursorOk(m, st.cursorVA)) {
+        st.cursorVA = 0;
+        const now = performance.now();                    // looking for it reads the whole heap: not too often
+        if (now - (st.cursorSought || 0) < 1200) return -1;
+        st.cursorSought = now;
+        for (let i = (m.base + VA0) >>> 2, e = (m.base + VA1) >>> 2; i < e; i++) {
+          const v = m.u32[i]; if (v < VA0 || v >= VA1 || m.u32[i + 2] !== 3) continue;
+          const va = ((i << 2) - m.base) >>> 0;
+          if (cursorOk(m, va)) { st.cursorVA = va; break; }
+        }
+        if (!st.cursorVA) return -1;
+      }
+      return m.u32[(m.base + st.cursorVA + 4) >>> 2];
+    }
+    async function startOnline() {
+      if (st.busy) return; st.busy = true; st.entered++; st.online = true;
+      log('[PLAY] Play Online chosen in the game menu: starting shared free-roam (San Diego)');
+      try {
+        if (!mc3net.room) mc3net.join(new URLSearchParams(location.search).get('ROOM') || 'mc3');
+        const built = st.mainBuilt;
+        await sl(1400);
+        // back out of the Xbox Live screen: B, until the main menu is built again (a press
+        // during the screen's own animation is lost, so it is repeated -- but only after
+        // 3.5 s without the menu, or a second B would leave the main menu too)
+        for (let n = 0; n < 4 && st.mainBuilt === built; n++) {
+          await mc3h.B();
+          for (let i = 0; i < 14 && st.mainBuilt === built; i++) { await sl(250); scan(VA0, VA1); }
+        }
+        if (st.mainBuilt === built) throw new Error('could not get back to the main menu');
+        await sl(600);
+        let c = -1;                                           // move to Arcade (row 1), checking the real cursor
+        for (let i = 0; i < 14 && (c = cursor()) !== 1; i++) { if (c < 0) await sl(400); else { await mc3h.down(); await sl(450); } }
+        if (c !== 1) throw new Error('could not reach Arcade in the menu (cursor ' + c + ')');
+        st.mainActive = false;
+        for (let i = 0; i < 8 && mc3h.mode() === 3; i++) { await mc3h.A(); await sl(3500); }   // Arcade > Cruise > OK...
+        st.last = mc3h.mode() === 0 ? 'in free-roam' : 'stopped in mode ' + mc3h.mode();
+        log('[PLAY] ' + st.last);
+      } catch (e) { st.last = String(e && e.message || e); log('[PLAY] ' + st.last); }
+      finally { st.busy = false; }
+    }
+    let tick = 0, lastRow = 0, skipping = false;
+    function scanNow() { return st.lo ? scan(Math.max(VA0, (st.lo - 0x80000) & ~1), Math.min(VA1, st.hi + 0x80000)) : scan(VA0, VA1); }
+    // The hidden Race Editor row (3): never let the cursor rest on it. Coming down from
+    // Play Online it goes on to Options, coming up from Options back to Play Online.
+    async function skipRow() {
+      if (skipping || st.busy || !st.mainVA) return;
+      const c = cursor(); if (c < 0) return;
+      if (c !== 3) { lastRow = c; return; }
+      skipping = true;
+      try { if (lastRow === 4) await mc3h.up(); else await mc3h.down(); st.skipped++; await sl(200); } finally { skipping = false; }
+    }
+    // The owner's tag, bottom centre, while the game's main menu is on screen (the menu's
+    // own text slots are all placed by the Flash movie, none of them there).
+    const tag = document.createElement('div');
+    tag.id = 'mc3tag'; tag.textContent = '@clydejuniordev';
+    tag.style.cssText = 'position:absolute;left:50%;bottom:5.5%;transform:translateX(-50%);z-index:20;display:none;' +
+      'pointer-events:none;font:700 clamp(12px,1.5vw,20px)/1 Verdana,Geneva,sans-serif;letter-spacing:.14em;' +
+      'color:#eef2f8;text-shadow:0 0 6px rgba(0,0,0,.95),0 1px 2px #000;opacity:.92;white-space:nowrap';
+    document.getElementById('stage').appendChild(tag);
+    setInterval(() => {
+      if (!running) return;
+      let m; try { m = Module._web_game_mode(); } catch (_) { return; }
+      const show = m === 3 && st.mainActive && !st.busy;
+      if ((tag.style.display !== 'none') !== show) tag.style.display = show ? 'block' : 'none';
+      if (m !== 3 || typeof wasmMemory === 'undefined') return;
+      skipRow();
+      if (st.busy || ++tick % 2) return;                      // text: every 250 ms
+      // everything every 1.5 s; in between, just the neighbourhood of what was found before
+      const entered = (tick % 12 === 2 || !st.lo) ? scan(VA0, VA1) : scanNow();
+      if (entered) startOnline();
+    }, 125);
+    return { st, scan, startOnline, cursor, left };
+  })();
+
+  document.getElementById('go').onclick = async () => {
+    if (!discMode || running) return;
     running = true;
     document.getElementById('go').remove();
     document.getElementById('disc').remove();
     envFromUrl.WEB_DISC = envFromUrl.WEB_DISC || discMode;
-    if (!self.crossOriginIsolated) { log('Not cross-origin isolated: threads unavailable.'); return; }
+    mc3boot.show();
+    if (!self.crossOriginIsolated) {
+      log('Not cross-origin isolated: threads unavailable.');
+      mc3boot.fail('This browser can\'t run the game from this page. Use a current Chrome, Edge or Firefox.');
+      return;
+    }
     startSound();
     statusEl.textContent = 'loading…';
+    // Finish the engine download first (shown on the bar), at most two minutes; after that
+    // the engine's own loader takes over either way.
+    await Promise.race([engineReady, new Promise(r => setTimeout(r, 120000))]);
+    mc3boot.setPhase('start');
     const s = document.createElement('script');
-    s.src = 'mcdub3.js';
+    s.src = engineJs || 'mcdub3.js';
     document.body.appendChild(s);
     document.getElementById('canvas').focus();
   };
