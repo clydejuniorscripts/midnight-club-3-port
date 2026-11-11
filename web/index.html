@@ -1986,6 +1986,26 @@
     // asked for isn't on it. With no ?CAR=, the car is just read: no presses at all.
     const matchCar = (list, w) => { w = w.toLowerCase(); const part = list.filter(n => n.toLowerCase().includes(w));
       return list.find(n => n.toLowerCase() === w) || (part.length === 1 ? part[0] : null); };
+    // ── F9 also writes the menu labels on screen into the log ([LABELS] lines) ──
+    // The F9 problem report (above: the last 400 log lines to the host) then carries what the
+    // game's menus say -- used to read the race results screen (mcMenuResults) once, for
+    // onRaceEnd. Live label records only: UTF-16, zero padded, in the usual stretch.
+    function labelDump(why) {
+      let w; try { w = view16(LABELS0, LABELS1); } catch (_) { return 0; }
+      const out = [];
+      for (let j = 1, e = w.length - 80; j < e && out.length < 300; j++) {
+        if (w[j - 1] || w[j] < 32 || w[j] > 126) continue;
+        let s = '', k = 0; while (k < 64 && w[j + k] >= 32 && w[j + k] < 127) { s += String.fromCharCode(w[j + k]); k++; }
+        let z = 0; while (z < 8 && w[j + k + 1 + z] === 0) z++;
+        if (k >= 2 && w[j + k] === 0 && z === 8) out.push((LABELS0 + j * 2).toString(16) + ' ' + s);
+        j += k;
+      }
+      log('[LABELS] ' + why + ': mode ' + mc3h.mode() + ', ' + out.length + ' labels');
+      for (let i = 0; i < out.length; i += 6) log('[LABELS] ' + out.slice(i, i + 6).join(' | '));
+      return out.length;
+    }
+    addEventListener('keydown', e => { if (e.code === 'F9' && running) labelDump('F9'); }, true);
+
     // ── What Arcade offers this player, for the race lobbies (mc3menu.raceOptions) ──
     // Arcade's setup screen is the one place the game lists them: its city row and mode row
     // (left/right). A new profile has San Diego and Cruise / Capture The Flag / Paint; the race
@@ -2316,7 +2336,7 @@
                             : (tick % 24 === 2 ? scan(VA0, VA1) : scan(LABELS0, LABELS1));
       if (entered) startOnline();
     }, 125);
-    return { st, scan, startOnline, goOnline, claim, cursor, left, join, joinShow, joinHide, carRow, pickCar, movieVar,
+    return { st, scan, startOnline, goOnline, claim, cursor, left, join, joinShow, joinHide, carRow, pickCar, movieVar, labelDump,
              get cars() { return st.cars || []; },     // the cars Arcade offered (names, in menu order)
              raceOptions };                          // {modes, cities, tracks, measured}: what this player's Arcade offers
   })();
