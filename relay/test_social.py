@@ -202,6 +202,18 @@ async def main():
         e3 = P("Eddie"); e3.pid, e3.key = e.pid, e.key
         await e3.open(sess, base, lan=False); await asyncio.sleep(0.15)
         check(e3.last_me() and not e3.got(t="banned"), "unban")
+
+        # 7. cloud saves (the page encrypts; the host stores blobs per locker)
+        L = "ab" * 32; blob = b"MC3C" + b"x" * 100
+        r = await sess.get(f"{H}/cloud/{L}"); check(r.status == 404, "no locker yet")
+        r = await sess.put(f"{H}/cloud/{L}", data=blob, headers={"X-Cloud-Write": "t" * 40}); check(r.status == 200, "first upload makes the locker")
+        r = await sess.put(f"{H}/cloud/{L}", data=b"MC3C" + b"y" * 50, headers={"X-Cloud-Write": "u" * 40}); check(r.status == 403, "wrong write token refused")
+        r = await sess.put(f"{H}/cloud/{L}", data=b"nope" * 10, headers={"X-Cloud-Write": "t" * 40}); check(r.status == 400, "not a cloud save refused")
+        for k in range(7):
+            await sess.put(f"{H}/cloud/{L}", data=b"MC3C" + bytes([k]) * 64, headers={"X-Cloud-Write": "t" * 40}); await asyncio.sleep(0.002)
+        r = await sess.get(f"{H}/cloud/{L}"); b = await r.read()
+        info = await (await sess.get(f"{H}/cloud/{L}/info")).json()
+        check(b == b"MC3C" + bytes([6]) * 64 and info["versions"] == 5, f"newest blob back, 5 versions kept: {info}")
     await srv.close()
     print("SUMMARY", "OK" if not fails else f"{fails} FAILED")
 

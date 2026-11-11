@@ -307,13 +307,16 @@
       if (V && V.on) h += '<div class="row"><span class="dim">mic</span><span class="meter"><i id="sxMeter"></i></span></div>';
       if (V && V.err) h += '<div class="note err">' + esc(V.err) + '</div>';
       h += '<div class="dim" style="margin-top:6px">' + (TURN.length ? 'TURN relay set.' : 'No TURN relay set: on some networks voice will not connect.') + '</div>';
+      h += cloudHtml();
       h += '<h3 class="sec">CHAT</h3><div class="dim">T (or Enter while driving) to chat. Tab: everyone / crew / nearby.</div>';
       h += '<div class="dim" style="margin-top:6px">' + (roster.size + 1) + ' in room "' + esc(room || '') + '"</div>';
       panel.innerHTML = h;
+      cloudAfterRender();
     }
     panel.addEventListener('click', e => {
       const b = e.target.closest('button'); if (!b) return;
       const op = b.dataset.op;
+      if (cloudClick(op)) return;
       if (op === 'claim' || op === 'unclaim') say({ t: 'claim', on: op === 'claim' });
       else if (op === 'create') { const t = (panel.querySelector('#sxTag').value || '').trim(); crewOp('create', { tag: t, open: !panel.querySelector('#sxInv').checked }); }
       else if (op === 'join' || op === 'decline') crewOp(op, { tag: b.dataset.tag });
@@ -497,6 +500,266 @@
         if (r && p && p.audio.volume > 0.02) h += '<span>🔊 ' + esc((r.crew ? '[' + r.crew + '] ' : '') + r.name) + ' <small style="color:#9aa6b3">' + CHN[ch] + '</small></span>'; }
       if (talkEl._h !== h) { talkEl._h = h; talkEl.innerHTML = h; }
     }
+
+    // ── QR code (byte mode, error correction M, versions 1-10), written for this page ──
+    // qrMatrix(bytes) -> array of rows of booleans (true = dark). Enough for a link with a code.
+    const qrMatrix = (() => {
+      // per version: [ec codewords per block, [blocks, data codewords]...] at level M
+      const SPEC = [null, [10, [1, 16]], [16, [1, 28]], [26, [1, 44]], [18, [2, 32]], [24, [2, 43]], [16, [4, 27]],
+        [18, [4, 31]], [22, [2, 38], [2, 39]], [22, [3, 36], [2, 37]], [26, [4, 43], [1, 44]]];
+      const ALIGN = [null, [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34], [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]];
+      const EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+      for (let i = 0, x = 1; i < 255; i++) { EXP[i] = x; LOG[x] = i; x <<= 1; if (x & 256) x ^= 0x11D; }
+      for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+      const mul = (a, b) => a && b ? EXP[LOG[a] + LOG[b]] : 0;
+      function rs(data, n) {                                   // n error-correction codewords
+        let g = [1];
+        for (let i = 0; i < n; i++) { const ng = new Array(g.length + 1).fill(0);
+          for (let j = 0; j < g.length; j++) { ng[j] ^= g[j]; ng[j + 1] ^= mul(g[j], EXP[i]); } g = ng; }
+        const r = new Array(n).fill(0);
+        for (const d of data) { const f = d ^ r[0]; r.shift(); r.push(0); for (let j = 0; j < n; j++) r[j] ^= mul(g[j + 1], f); }
+        return r;
+      }
+      return function (bytes) {
+        let v = 1, cap = 0;
+        for (; v <= 10; v++) { cap = SPEC[v].slice(1).reduce((s, [b, d]) => s + b * d, 0); if (4 + (v < 10 ? 8 : 16) + bytes.length * 8 <= cap * 8) break; }
+        if (v > 10) throw new Error('too long for a QR code here');
+        // data bits
+        const bits = [], put = (x, n) => { for (let i = n - 1; i >= 0; i--) bits.push((x >>> i) & 1); };
+        put(4, 4); put(bytes.length, v < 10 ? 8 : 16); for (const b of bytes) put(b, 8);
+        put(0, Math.min(4, cap * 8 - bits.length)); while (bits.length % 8) bits.push(0);
+        const data = []; for (let i = 0; i < bits.length; i += 8) data.push(bits.slice(i, i + 8).reduce((a, b) => a * 2 + b, 0));
+        for (let p = 0; data.length < cap; p++) data.push(p % 2 ? 0x11 : 0xEC);
+        // blocks, then interleaved
+        const ec = SPEC[v][0], blocks = []; let at = 0;
+        for (const [nb, nd] of SPEC[v].slice(1)) for (let k = 0; k < nb; k++) { const d = data.slice(at, at + nd); at += nd; blocks.push([d, rs(d, ec)]); }
+        const out = [], maxD = Math.max(...blocks.map(b => b[0].length));
+        for (let i = 0; i < maxD; i++) for (const b of blocks) if (i < b[0].length) out.push(b[0][i]);
+        for (let i = 0; i < ec; i++) for (const b of blocks) out.push(b[1][i]);
+        // the grid
+        const N = 17 + 4 * v, M = [], F = [];
+        for (let y = 0; y < N; y++) { M.push(new Array(N).fill(false)); F.push(new Array(N).fill(false)); }
+        const set = (x, y, d) => { M[y][x] = d; F[y][x] = true; };
+        for (let i = 0; i < N; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+        const finder = (cx, cy) => { for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) { const x = cx + dx, y = cy + dy;
+          if (x < 0 || y < 0 || x >= N || y >= N) continue; const d = Math.max(Math.abs(dx), Math.abs(dy)); set(x, y, d !== 2 && d !== 4); } };
+        finder(3, 3); finder(N - 4, 3); finder(3, N - 4);
+        const al = ALIGN[v];
+        for (const ay of al) for (const ax of al) {
+          if ((ax === 6 && ay === 6) || (ax === 6 && ay === al[al.length - 1]) || (ay === 6 && ax === al[al.length - 1])) continue;
+          for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) set(ax + dx, ay + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+        }
+        const fmtBits = mask => { let d = mask, r = d; for (let i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537); return ((d << 10) | r) ^ 0x5412; };   // level M = 00
+        const drawFormat = mask => { const b = fmtBits(mask), bit = i => ((b >>> i) & 1) === 1;
+          for (let i = 0; i <= 5; i++) set(8, i, bit(i));
+          set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8));
+          for (let i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+          for (let i = 0; i < 8; i++) set(N - 1 - i, 8, bit(i));
+          for (let i = 8; i < 15; i++) set(8, N - 15 + i, bit(i));
+          set(8, N - 8, true); };
+        drawFormat(0);
+        if (v >= 7) { let r = v; for (let i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11) * 0x1F25); const b = (v << 12) | r;
+          for (let i = 0; i < 18; i++) { const d = ((b >>> i) & 1) === 1, a = N - 11 + i % 3, c = Math.floor(i / 3); set(a, c, d); set(c, a, d); } }
+        // codewords, zig-zag from the bottom right
+        let i = 0;
+        for (let right = N - 1; right >= 1; right -= 2) {
+          if (right === 6) right = 5;
+          for (let vert = 0; vert < N; vert++) for (let j = 0; j < 2; j++) {
+            const x = right - j, up = ((right + 1) & 2) === 0, y = up ? N - 1 - vert : vert;
+            if (!F[y][x] && i < out.length * 8) { M[y][x] = ((out[i >>> 3] >>> (7 - (i & 7))) & 1) === 1; i++; }
+          }
+        }
+        const MASKS = [(x, y) => (x + y) % 2 === 0, (x, y) => y % 2 === 0, (x, y) => x % 3 === 0, (x, y) => (x + y) % 3 === 0,
+          (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0, (x, y) => x * y % 2 + x * y % 3 === 0,
+          (x, y) => (x * y % 2 + x * y % 3) % 2 === 0, (x, y) => ((x + y) % 2 + x * y % 3) % 2 === 0];
+        const flip = m => { for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (!F[y][x] && MASKS[m](x, y)) M[y][x] = !M[y][x]; };
+        const penalty = () => {                                // runs, 2x2 blocks and balance (enough to pick a mask)
+          let p = 0, dark = 0;
+          for (let a = 0; a < N; a++) for (const row of [true, false]) { let run = 1;
+            for (let b = 1; b < N; b++) { const c = row ? M[a][b] : M[b][a], q = row ? M[a][b - 1] : M[b - 1][a];
+              if (c === q) { run++; if (run === 5) p += 3; else if (run > 5) p++; } else run = 1; } }
+          for (let y = 0; y < N - 1; y++) for (let x = 0; x < N - 1; x++) { const c = M[y][x]; if (c === M[y][x + 1] && c === M[y + 1][x] && c === M[y + 1][x + 1]) p += 3; }
+          for (const r of M) for (const c of r) if (c) dark++;
+          return p + Math.floor(Math.abs(dark * 20 - N * N * 10) / (N * N)) * 10;
+        };
+        let best = 0, bestP = Infinity;
+        for (let m = 0; m < 8; m++) { flip(m); drawFormat(m); const p = penalty(); if (p < bestP) { bestP = p; best = m; } flip(m); }
+        flip(best); drawFormat(best);
+        return M;
+      };
+    })();
+    function qrCanvas(text, px) {
+      const M = qrMatrix(new TextEncoder().encode(text)), N = M.length, q = 4, s = Math.max(2, Math.floor(px / (N + 2 * q)));
+      const c = document.createElement('canvas'); c.width = c.height = (N + 2 * q) * s;
+      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.fillStyle = '#000';
+      for (let y = 0; y < N; y++) for (let z = 0; z < N; z++) if (M[y][z]) x.fillRect((z + q) * s, (y + q) * s, s, s);
+      return c;
+    }
+
+    // ── Cloud saves (relay/cloud.py): the saves follow the player with a passphrase ──────
+    // The passphrase (a made-up code MC3-XXXX-..., or the player's own, 12+ characters) never
+    // leaves the page: PBKDF2 turns it into a locker id, an AES-GCM key and a write token, and
+    // the host keeps only the encrypted .zip. It can also be kept as a passkey (the passkey's
+    // user handle holds it; signing in with the passkey gives it back) or as a QR code of a
+    // link (#cloud=<code>) for another device.
+    // What goes up: the newest of the page's own save backups (mc3saves, mc3/backups/), made
+    // before the game starts -- so a save is never read while the game writes it, except on
+    // "Upload now", which reads them like Download does. Coming down, the saves are staged
+    // (mc3saves.stage) and put in place at the next start, never while the game runs.
+    const CLOUD = {
+      code: lsGet('mc3.cloud'), keys: null, state: '', busy: false, info: null, err: '', show: false, qr: false,
+      synced: parseFloat(lsGet('mc3.cloud.synced')) || 0, last: lsGet('mc3.cloud.last'),
+    };
+    const B32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+    function newCode() { const a = new Uint8Array(20); crypto.getRandomValues(a);
+      let s = ''; for (const b of a) s += B32[b & 31]; return 'MC3-' + s.match(/.{4}/g).join('-'); }
+    const normCode = s => { s = String(s || '').trim(); return /^mc3-?([0-9a-z]{4}-?){5}$/i.test(s) ? 'MC3-' + s.toUpperCase().replace(/^MC3-?/, '').replace(/-/g, '').match(/.{4}/g).join('-') : s; };
+    async function cloudKeys(code) {
+      const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(code), 'PBKDF2', false, ['deriveBits']);
+      const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode('mc3-cloud-v1'), iterations: 150000 }, base, 768));
+      const hx = b => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+      return { id: hx(bits.slice(0, 32)), aes: await crypto.subtle.importKey('raw', bits.slice(32, 64), 'AES-GCM', false, ['encrypt', 'decrypt']), write: hx(bits.slice(64, 96)) };
+    }
+    const HTTP = RELAY.replace(/^ws/, 'http');
+    async function keys() { if (!CLOUD.keys) CLOUD.keys = await cloudKeys(CLOUD.code); return CLOUD.keys; }
+    async function cloudInfo() {
+      const k = await keys(), r = await fetch(HTTP + '/cloud/' + k.id + '/info', { cache: 'no-store' });
+      CLOUD.info = r.status === 404 ? { none: true } : r.ok ? await r.json() : null; return CLOUD.info;
+    }
+    async function newestBackup() {
+      const S2 = window.mc3saves; if (!S2) throw new Error('saves are not available on this page');
+      try { await S2.backupNow('cloud'); } catch (_) {}            // a backup only if they changed
+      const bs = await S2.backups(); if (!bs.length) return null;
+      const d = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('mc3')).getDirectoryHandle('backups');
+      return { name: bs[0].name, file: await (await d.getFileHandle(bs[0].name)).getFile() };
+    }
+    async function cloudUpload(force) {
+      if (!CLOUD.code || CLOUD.busy) return;
+      CLOUD.busy = true; CLOUD.err = ''; renderPanel();
+      try {
+        const b = await newestBackup();
+        if (!b) { CLOUD.state = 'No saves on this device yet: nothing to upload.'; return; }
+        if (!force && b.name === CLOUD.last) return;                // already up
+        const info = await cloudInfo();
+        if (info && !info.none && info.t > CLOUD.synced + 1 && !force) {
+          CLOUD.state = 'The cloud has newer saves (' + new Date(info.t * 1000).toLocaleString() + ') from another device: restore them, or Upload now to replace them.';
+          return;
+        }
+        if (info && !info.none && info.t > CLOUD.synced + 1 && force &&
+            !confirm('The cloud has saves from ' + new Date(info.t * 1000).toLocaleString() + ' made on another device.\nReplace them with this device\'s saves?')) return;
+        const k = await keys(), iv = crypto.getRandomValues(new Uint8Array(12));
+        const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k.aes, await b.file.arrayBuffer()));
+        const r = await fetch(HTTP + '/cloud/' + k.id, { method: 'PUT', body: new Blob([new TextEncoder().encode('MC3C'), iv, ct]), headers: { 'X-Cloud-Write': k.write } });
+        if (!r.ok) throw new Error(r.status === 403 ? 'this passphrase\'s locker belongs to someone else (try another passphrase)' : (await r.text()) || ('error ' + r.status));
+        const j = await r.json();
+        CLOUD.synced = j.t; CLOUD.last = b.name; lsSet('mc3.cloud.synced', String(j.t)); lsSet('mc3.cloud.last', b.name);
+        CLOUD.state = 'Uploaded ' + Math.round(b.file.size / 1024) + ' KB, ' + new Date(j.t * 1000).toLocaleString() + '.';
+        log('[SAVES] cloud upload ' + b.name);
+      } catch (e) { CLOUD.err = 'Cloud upload: ' + (e && e.message || e); }
+      finally { CLOUD.busy = false; renderPanel(); }
+    }
+    async function cloudRestore() {
+      if (!CLOUD.code || CLOUD.busy) return;
+      CLOUD.busy = true; CLOUD.err = ''; renderPanel();
+      try {
+        const k = await keys(), r = await fetch(HTTP + '/cloud/' + k.id, { cache: 'no-store' });
+        if (r.status === 404) { CLOUD.state = 'Nothing in the cloud for this passphrase yet.'; return; }
+        if (!r.ok) throw new Error('error ' + r.status);
+        const t = parseFloat(r.headers.get('X-Cloud-Time')) || 0, buf = new Uint8Array(await r.arrayBuffer());
+        let zip;
+        try { zip = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.slice(4, 16) }, k.aes, buf.slice(16)); }
+        catch (_) { throw new Error('could not open them with this passphrase'); }
+        const blob = new Blob([zip], { type: 'application/zip' });
+        await mc3saves.stage(blob);                                   // checked, put in place at the next start
+        CLOUD.synced = t; lsSet('mc3.cloud.synced', String(t)); CLOUD.last = ''; lsSet('mc3.cloud.last', '');
+        const live = typeof running !== 'undefined' && running;
+        if (live) {
+          if (confirm('Cloud saves from ' + new Date(t * 1000).toLocaleString() + ' will replace this browser\'s saves (a backup of these is kept).\n\nThe game restarts to load them. Continue?')) location.reload();
+          else { try { await (await (await navigator.storage.getDirectory()).getDirectoryHandle('mc3')).removeEntry('pending-saves.zip'); } catch (_) {} CLOUD.state = 'Nothing changed.'; }
+        } else CLOUD.state = 'Cloud saves from ' + new Date(t * 1000).toLocaleString() + ' will be put in place when the game starts.';
+        log('[SAVES] cloud restore staged');
+      } catch (e) { CLOUD.err = 'Cloud restore: ' + (e && e.message || e); }
+      finally { CLOUD.busy = false; renderPanel(); }
+    }
+    async function cloudUse(code, fresh) {
+      code = normCode(code);
+      if (!code || (code.length < 12)) { CLOUD.err = 'A passphrase needs at least 12 characters (or use a made-up code).'; renderPanel(); return; }
+      CLOUD.code = code; CLOUD.keys = null; CLOUD.synced = 0; CLOUD.last = ''; CLOUD.err = ''; CLOUD.show = fresh;
+      lsSet('mc3.cloud', code); lsSet('mc3.cloud.synced', '0'); lsSet('mc3.cloud.last', '');
+      CLOUD.busy = true; renderPanel();
+      try { await cloudInfo(); } catch (e) { CLOUD.err = String(e && e.message || e); }
+      CLOUD.busy = false;
+      if (CLOUD.info && !CLOUD.info.none) CLOUD.state = 'Saves found in the cloud from ' + new Date(CLOUD.info.t * 1000).toLocaleString() + '. Restore them to play with them here.';
+      else { CLOUD.state = fresh ? 'Keep this code safe: it is the only way to your cloud saves. Uploading…' : 'New, empty locker. Uploading this device\'s saves…'; cloudUpload(false); }
+      renderPanel();
+    }
+    function cloudOff() {
+      if (!confirm('Stop cloud saves on this device? (Your cloud saves stay in the cloud; you need your code to get them back.)')) return;
+      CLOUD.code = ''; CLOUD.keys = null; CLOUD.info = null; CLOUD.state = ''; lsSet('mc3.cloud', ''); renderPanel();
+    }
+    // a passkey holding the passphrase (its user handle): the browser / phone keeps it, synced
+    // with the player's other devices by their password manager
+    async function passkeySave() {
+      try {
+        const id = new TextEncoder().encode(CLOUD.code); if (id.length > 64) throw new Error('passphrase too long for a passkey (64 bytes)');
+        await navigator.credentials.create({ publicKey: { rp: { name: 'MC3 Web', id: location.hostname }, user: { id, name: 'MC3 cloud saves', displayName: 'MC3 cloud saves' },
+          challenge: crypto.getRandomValues(new Uint8Array(16)), pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+          authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' }, timeout: 120000 } });
+        CLOUD.state = 'Saved as a passkey. On another device: Sign in with passkey.';
+      } catch (e) { CLOUD.err = 'Passkey: ' + (e && e.message || e); }
+      renderPanel();
+    }
+    async function passkeyUse() {
+      try {
+        const c = await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(16)), rpId: location.hostname, userVerification: 'preferred', timeout: 120000 } });
+        const code = c && c.response && c.response.userHandle ? new TextDecoder().decode(c.response.userHandle) : '';
+        if (!code) throw new Error('that passkey holds no cloud saves');
+        await cloudUse(code, false);
+      } catch (e) { CLOUD.err = 'Passkey: ' + (e && e.message || e); renderPanel(); }
+    }
+    // a link from a QR code (#cloud=<code>): offered, then taken out of the address bar
+    { const m = location.hash.match(/[#&]cloud=([^&]+)/);
+      if (m) { const code = decodeURIComponent(m[1]); history.replaceState(null, '', location.pathname + location.search);
+        setTimeout(() => { if (confirm('Use the cloud saves code from this link on this device?')) cloudUse(code, false); }, 1500); } }
+    // automatic: once the page's start-of-game backup is made, and every 10 minutes
+    if (CLOUD.code) { setTimeout(() => cloudUpload(false), 25000); setInterval(() => cloudUpload(false), 600000); }
+    function cloudHtml() {
+      let h = '<h3 class="sec">CLOUD SAVES</h3>';
+      if (!CLOUD.code) {
+        h += '<div class="dim">Keep your saves in the cloud and play them on any device or browser.</div>' +
+             '<div class="row"><button data-op="cnew">Make me a code</button>' + (window.PublicKeyCredential ? '<button data-op="cpk">Sign in with passkey</button>' : '') + '</div>' +
+             '<div class="row"><input id="sxCode" placeholder="Your code or passphrase" style="flex:1;min-width:0" autocomplete="off" spellcheck="false"><button data-op="cuse">Use</button></div>';
+      } else {
+        const shown = CLOUD.show ? esc(CLOUD.code) : esc(CLOUD.code.slice(0, 5)) + '••••••••';
+        h += '<div class="row"><span>Code:</span><b style="font-family:Consolas,monospace;letter-spacing:1px;user-select:all">' + shown + '</b><button data-op="cshow">' + (CLOUD.show ? 'Hide' : 'Show') + '</button></div>' +
+             '<div class="row"><button data-op="cup"' + (CLOUD.busy ? ' disabled' : '') + '>Upload now</button><button data-op="cdown"' + (CLOUD.busy ? ' disabled' : '') + '>Restore from cloud</button></div>' +
+             '<div class="row">' + (window.PublicKeyCredential ? '<button data-op="cpksave">Save as passkey</button>' : '') + '<button data-op="cqr">' + (CLOUD.qr ? 'Hide QR' : 'QR code') + '</button><button data-op="coff">Turn off here</button></div>';
+        if (CLOUD.qr) h += '<div id="sxQr" style="text-align:center;margin:6px 0"></div><div class="dim">Scan it with the other device\'s camera: the link opens the game with this code.</div>';
+        if (CLOUD.synced) h += '<div class="dim">Last sync ' + new Date(CLOUD.synced * 1000).toLocaleString() + '</div>';
+      }
+      if (CLOUD.busy) h += '<div class="dim">Working…</div>';
+      if (CLOUD.state) h += '<div class="note">' + esc(CLOUD.state) + '</div>';
+      if (CLOUD.err) h += '<div class="note err">' + esc(CLOUD.err) + '</div>';
+      return h;
+    }
+    function cloudAfterRender() {
+      const q = panel.querySelector('#sxQr');
+      if (q && CLOUD.code) { try { q.appendChild(qrCanvas(location.origin + '/#cloud=' + encodeURIComponent(CLOUD.code), 220)); } catch (e) { q.textContent = String(e.message || e); } }
+    }
+    function cloudClick(op) {
+      if (op === 'cnew') cloudUse(newCode(), true);
+      else if (op === 'cuse') { const v = panel.querySelector('#sxCode').value; cloudUse(v, false); }
+      else if (op === 'cpk') passkeyUse();
+      else if (op === 'cpksave') passkeySave();
+      else if (op === 'cshow') { CLOUD.show = !CLOUD.show; renderPanel(); }
+      else if (op === 'cqr') { CLOUD.qr = !CLOUD.qr; renderPanel(); }
+      else if (op === 'cup') cloudUpload(true);
+      else if (op === 'cdown') cloudRestore();
+      else if (op === 'coff') cloudOff();
+      else return false;
+      return true;
+    }
+    S.cloud = { state: CLOUD, upload: cloudUpload, restore: cloudRestore, use: cloudUse, keys: cloudKeys, qrMatrix };
 
     connect();
     log('[SOCIAL] player ' + pid.slice(0, 8) + (slot ? ' (player ' + (slot + 1) + ' in this browser)' : '') + ' · chat T · talk N');

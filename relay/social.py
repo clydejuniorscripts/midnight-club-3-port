@@ -679,3 +679,6 @@ def install(app):
     app.router.add_post("/crew", http_crew_post)
     app.router.add_route("OPTIONS", "/crew", http_options)
     app.router.add_route("*", "/admin/{act}", admin)
+    import cloud, tempfile                      # cloud saves (cloud.py), kept beside the database
+    dp = _db_path()
+    cloud.install(app, tempfile.mkdtemp(prefix="mc3cloud") if dp == ":memory:" else os.path.dirname(os.path.abspath(dp)))
