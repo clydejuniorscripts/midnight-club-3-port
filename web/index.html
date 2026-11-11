@@ -1479,6 +1479,31 @@
     // steady play and leads it by up to half a length in the first frame after a stall; with
     // 2 it trails it by a length in steady play -- worse, since that is most of the time.
     const TAG_PAST = 1;
+    // Is a city block between here and there? The game has no test for it (its cars are drawn
+    // whatever is in front), so the San Diego map (hudmap_sd.png, 512 px = 2560 units, 5 per pixel)
+    // stands in: roads are light (~200), blocks mid grey (~40-150), water near black. Walking the
+    // line every 2.5 units, 3 block samples in a row (7.5 units inside a block) count as hidden.
+    let blockPix = null;
+    function behindBlock(a, b) {
+      if (!blockPix) {
+        if (!mapReady) return false;
+        try { const c = document.createElement('canvas'); c.width = c.height = 512; const g = c.getContext('2d');
+              g.drawImage(mapImg, 0, 0, 512, 512); const d = g.getImageData(0, 0, 512, 512).data;
+              blockPix = new Uint8Array(512 * 512);
+              for (let k = 0; k < blockPix.length; k++) { const l = (d[4 * k] + d[4 * k + 1] + d[4 * k + 2]) / 3; blockPix[k] = l >= 40 && l <= 150 ? 1 : 0; } }
+        catch (_) { blockPix = new Uint8Array(0); }
+      }
+      if (!blockPix.length) return false;
+      const len = Math.hypot(b[0] - a[0], b[2] - a[2]), n = Math.min(400, Math.ceil(len / 2.5));
+      let run = 0;
+      for (let k = 1; k < n; k++) {
+        const t = k / n, x = a[0] + (b[0] - a[0]) * t, z = a[2] + (b[2] - a[2]) * t;
+        const px = Math.floor((x + 1325.7) / 5), py = Math.floor((1433.9 - z) / 5);
+        if (px < 0 || py < 0 || px > 511 || py > 511) { run = 0; continue; }
+        if (blockPix[py * 512 + px]) { if (++run >= 3) return true; } else run = 0;
+      }
+      return false;
+    }
     function tagShown() {
       const r = renderCount();
       if (r >= 0 && tagSnaps.length && tagSnaps[0].r >= 0) {
@@ -1509,6 +1534,7 @@
           const ahead = -(dx * rx + dz * rz) + tagCam.back, right = dx * rz - dz * rx;
           const st = styleOf(id), rank = rankOf(st);
           if (rank > 0 && (dist > TAG_NEAR || hideNames)) continue;   // friends: any distance, even with names hidden
+          if (rank > 0 && dist > 25 && behindBlock(sp, pos)) continue; // a city block between: no tag through walls (friends keep theirs)
           const car = pos;
           let sx, sy;
           if (cam) {                                           // through the game's own camera
