@@ -123,7 +123,10 @@ static struct mc3_ghost_table {
     float    pc_side;       /* +1172 how far to the local car's side it stands (units; 0 = 4) */
     uint32_t car_max;       /* +1176 the page: other players' cars to draw at most (1..8; 0 = 8),
                              *       from the frame rate; the nearest players get them */
-    uint32_t pc_slot;       /* +1180 real cars stage 1: the player slot the factory is given (0 = 1) */
+    uint32_t pc_slot;       /* +1180 real cars stage 1: the player slot the factory is given */
+    uint32_t pc_swap;       /* +1184 which of the three globals take the showroom's value for the build
+                             *       (bit 0 0x4D0780 textures, 1 0x4D08D8, 2 0x4D09F8; 0 = all): the
+                             *       city may draw only models registered through its own */
 } s_ghosts = { .version = 7, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
 
@@ -981,9 +984,11 @@ static uint32_t pc_build(void)
             return 0xE5u;
         }
         s0 = MEM32(0x4D0780u); s1 = MEM32(0x4D08D8u); s2 = MEM32(0x4D09F8u);
-        MEM32(0x4D0780u) = d0; MEM32(0x4D078Cu) = s0;
-        MEM32(0x4D08D8u) = d1; MEM32(0x4D08DCu) = s1;
-        MEM32(0x4D09F8u) = d2; MEM32(0x4D09E4u) = s2;
+        {   uint32_t m = s_ghosts.pc_swap & 7u ? s_ghosts.pc_swap & 7u : 7u;
+            fprintf(stderr, "[REALCAR] swapping %s%s%s\n", m & 1u ? "0x4D0780 " : "", m & 2u ? "0x4D08D8 " : "", m & 4u ? "0x4D09F8" : "");
+            if (m & 1u) { MEM32(0x4D0780u) = d0; MEM32(0x4D078Cu) = s0; }
+            if (m & 2u) { MEM32(0x4D08D8u) = d1; MEM32(0x4D08DCu) = s1; }
+            if (m & 4u) { MEM32(0x4D09F8u) = d2; MEM32(0x4D09E4u) = s2; } }
         g_esp = fac - 0x20u;
         PUSH32(g_esp, 0x001255EEu);
         g_ecx = fac; sub_0029CF30();
@@ -1059,7 +1064,7 @@ static void pc_frame(void)
     uint32_t veh, car, lcar, k;
     float side, rx, ry, rz;
     if (s_ghosts.pc_req == 3u) { s_ghosts.pc_req = 0; pc_probe(); return; }
-    if (s_ghosts.pc_req == 1u && !s_ghosts.pc_veh) {
+    if (s_ghosts.pc_req == 1u) {                              /* a new car each time (tests) */
         s_ghosts.pc_req = 0;
         s_ghosts.pc_state = pc_build();
         fprintf(stderr, "[REALCAR] build: state %X, vehicle %08X, car %08X\n",
