@@ -19,8 +19,8 @@ Limits: 64 players/room (MC3_MAX_ROOM), 64 KB/frame, per-socket rate
 cap. Anti-abuse is coarse on purpose — the relay can't see the game, so this is
 casual-grade (PORT_PLAN.md s4). Run:  python relay.py [--port 8099] [--host 0.0.0.0]
 """
-import argparse, asyncio, os, struct, time, json
-from collections import defaultdict
+import argparse, asyncio, math, os, struct, time, json
+from collections import defaultdict, deque
 from aiohttp import web, WSMsgType
 import social              # identity, crews, chat, voice signalling (social.py)
 
@@ -50,9 +50,11 @@ class Member:
     # slow player (a poor connection, a busy tab) only ever delays itself. Forwarding used to
     # await each peer in turn: one slow reader held up every sender in the room (measured
     # 2026-11-11: a page's 15 frames/s arrived at 1/s, with 3 s stalls for everyone).
-    __slots__ = ("name", "kind", "joined", "win_t", "win_bytes", "win_msgs", "last", "out", "dropped", "listen", "batch")
+    __slots__ = ("name", "kind", "joined", "win_t", "win_bytes", "win_msgs", "last", "out", "dropped", "listen", "batch",
+                 "px", "pz", "pt", "fast_since", "mute_until", "flags")
     def __init__(self, name, kind):
         self.out = asyncio.Queue(); self.dropped = 0; self.listen = True; self.batch = False
+        self.px = self.pz = None; self.pt = 0.0; self.fast_since = 0.0; self.mute_until = 0.0; self.flags = 0
         now = time.monotonic()
         self.name = name; self.kind = kind; self.joined = now
         self.win_t = now; self.win_bytes = 0; self.win_msgs = 0; self.last = now
@@ -63,6 +65,49 @@ class Member:
             self.win_t = now; self.win_bytes = 0; self.win_msgs = 0
         self.win_bytes += n; self.win_msgs += 1; self.last = now
         return self.win_bytes <= RATE_BYTES and self.win_msgs <= RATE_MSGS
+
+
+# Anti-cheat, the simple kind (owner, 2026-11-11, from the nfsu2.xyz forum: "Corolla doing 500 km/h"):
+# the relay sees every position, so it measures each player's speed between frames. One jump is fine
+# (a respawn, a teleport to a friend); going faster than CHEAT_SPEED units/s for CHEAT_SECS straight is
+# not something the game's cars do (top speeds are ~90-110 units/s with nitro), so that player's
+# position frames are not passed on for CHEAT_MUTE seconds and it is logged: /dev/cheats.
+CHEAT_SPEED = 160.0
+CHEAT_SECS = 1.5
+CHEAT_MUTE = 10.0
+JUMP = 400.0               # one move this long is a teleport/respawn, not speed
+cheats = deque(maxlen=200)
+
+
+def cheat_check(me, room_id, data, now):
+    """True if this position frame may go on."""
+    try:
+        gid, x, _y, z = struct.unpack_from("<Ifff", data, 5)
+    except struct.error:
+        return True
+    if not (math.isfinite(x) and math.isfinite(z)):
+        return False
+    if now < me.mute_until:
+        me.px, me.pz, me.pt = x, z, now
+        return False
+    ok = True
+    if me.px is not None and now > me.pt:
+        d = math.hypot(x - me.px, z - me.pz); dt = now - me.pt
+        if d < JUMP and dt < 1.0 and d / dt > CHEAT_SPEED:
+            if not me.fast_since: me.fast_since = now
+            elif now - me.fast_since >= CHEAT_SECS:
+                me.flags += 1; me.mute_until = now + CHEAT_MUTE; me.fast_since = 0.0; ok = False
+                cheats.append({"t": time.time(), "room": room_id, "gid": gid, "name": me.name,
+                               "speed": round(d / dt), "flags": me.flags})
+                print(f"[CHEAT] {room_id} gid {gid:08x} ({me.name}) at {d / dt:.0f} u/s for {CHEAT_SECS}s: muted {CHEAT_MUTE:.0f}s (#{me.flags})", flush=True)
+        else:
+            me.fast_since = 0.0
+    me.px, me.pz, me.pt = x, z, now
+    return ok
+
+
+async def dev_cheats(request):
+    return web.json_response(list(cheats))
 
 
 async def ws_relay(request, kind):
@@ -132,6 +177,8 @@ async def ws_relay(request, kind):
                     if social.blocked(room_id, gid):        # a banned player
                         break
                     social.note_pos(room_id, gid, x, z)
+                    if me.listen and not cheat_check(me, room_id, data, time.monotonic()):
+                        continue    # impossible speed: not passed on for a while (/dev/cheats)
                     if me.listen and len(data) >= CREW_AT + CREW_LEN:
                         # name (a claimed name is only its owner's) and crew, as the relay knows
                         # them; a ghost with no verified player behind it shows no crew
@@ -226,6 +273,7 @@ def make_app():
     app.router.add_get("/roam", roam)
     app.router.add_get("/players", players)
     app.router.add_get("/rooms", rooms_list)
+    app.router.add_get("/dev/cheats", dev_cheats)
     social.install(app)
     social.lan_listeners = lambda: sum(_listeners(r) for r in rooms.values())
     return app
