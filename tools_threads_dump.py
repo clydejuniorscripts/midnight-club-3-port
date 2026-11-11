@@ -10,13 +10,65 @@ import os, sys
 
 p = os.path.expanduser('~/mc3-web/xboxrecomp/src/kernel/kernel_bridge.c')
 t = open(p).read()
-if 'xbox_threads_dump' in t:
-    print('already applied'); sys.exit(0)
 
 def rep(a, b):
     global t
     assert t.count(a) == 1, (a[:60], t.count(a))
     t = t.replace(a, b)
+
+def stack_step():
+    """Step 2 (2026-11-11): each row also points at its thread's g_esp / g_ebp (TLS, but in
+    the one shared memory), and the dump walks that thread's guest stack: the ebp chain and
+    the code addresses near esp. A freeze caught with step 1 showed the guest lock's holder
+    (the timer thread) running guest code forever; this says where."""
+    global t
+    if 'esp_p' in t:
+        return
+    rep("""static struct { volatile DWORD tid; volatile uint32_t ord, last, ret, arg0, n; }
+    s_kcall[KCALL_MAX];""", """static struct { volatile DWORD tid; volatile uint32_t ord, last, ret, arg0, n;
+                volatile uint32_t *esp_p, *ebp_p; }
+    s_kcall[KCALL_MAX];""")
+    rep("""                                           (LONG)tid, 0) == 0) {
+                t_kcall = i;
+                break;""", """                                           (LONG)tid, 0) == 0) {
+                t_kcall = i;
+                s_kcall[i].esp_p = &g_esp;
+                s_kcall[i].ebp_p = &g_ebp;
+                break;""")
+    rep("""    fprintf(stderr, "[THREADS] %d threads\\n", n);""", """    /* each thread's guest stack: reads only inside the mapped 64 MB, so a stale
+     * pointer cannot fault */
+    for (i = 0; i < KCALL_MAX; i++) {
+        uint32_t esp, ebp, k, m, line_n = 0;
+        char line[400];
+        if (!s_kcall[i].tid || !s_kcall[i].esp_p)
+            continue;
+        esp = *s_kcall[i].esp_p;
+        ebp = *s_kcall[i].ebp_p;
+        line_n = snprintf(line, sizeof line, "esp %08X ebp %08X | frames:", esp, ebp);
+        for (k = 0; k < 12 && ebp >= 0x10000 && ebp < 0x3FFFFF8 && line_n < sizeof line - 12; k++) {
+            uint32_t r = BRIDGE_MEM32(ebp + 4), nx = BRIDGE_MEM32(ebp);
+            line_n += snprintf(line + line_n, sizeof line - line_n, " %08X", r);
+            if (nx <= ebp) break;
+            ebp = nx;
+        }
+        line_n += snprintf(line + line_n, sizeof line - line_n, " | near esp:");
+        for (k = 0, m = 0; k < 64 && m < 14 && esp >= 0x10000 && esp + k * 4 < 0x3FFFFFC
+                           && line_n < sizeof line - 12; k++) {
+            uint32_t v = BRIDGE_MEM32(esp + k * 4);
+            if (v >= 0x11000 && v < 0x42A000) {
+                line_n += snprintf(line + line_n, sizeof line - line_n, " %08X", v);
+                m++;
+            }
+        }
+        fprintf(stderr, "[THREADS] tid %u stack: %s\\n", (unsigned)s_kcall[i].tid, line);
+    }
+    fprintf(stderr, "[THREADS] %d threads\\n", n);""")
+    print('stack step applied')
+
+if 'xbox_threads_dump' in t:
+    stack_step()
+    open(p, 'w').write(t)
+    print('already applied (step 1)'); sys.exit(0)
 
 # 1. the table, next to the guest-thread table
 rep("""static SRWLOCK s_guest_threads_lock = SRWLOCK_INIT;
@@ -147,5 +199,6 @@ static void kernel_thunk_dispatch_body_noted(void)
 }
 """)
 assert t.count('kernel_thunk_dispatch_body_noted();') == 3, t.count('kernel_thunk_dispatch_body_noted();')
+stack_step()
 open(p, 'w').write(t)
 print('applied')
