@@ -102,6 +102,13 @@ EMSCRIPTEN_KEEPALIVE void *web_net_tx_ring(void) { return s_net_tx; }
 EMSCRIPTEN_KEEPALIVE void *web_net_rx_ring(void) { return s_net_rx; }
 EMSCRIPTEN_KEEPALIVE void  web_net_set_up(int up) { s_net_up = up; }
 EMSCRIPTEN_KEEPALIVE int   web_net_link_up(void) { return s_net_up; }
+/* Freeze diagnosis: frames shown so far (stops rising when the game stops drawing),
+ * and every guest thread's current kernel call plus the guest lock's holder, to the
+ * log as [THREADS] lines (kernel_bridge.c, tools_threads_dump.py). */
+extern uint32_t nv2a_gl_frame_count(void) __attribute__((weak));
+extern void xbox_threads_dump(void) __attribute__((weak));
+EMSCRIPTEN_KEEPALIVE uint32_t web_frame_count(void) { return nv2a_gl_frame_count ? nv2a_gl_frame_count() : 0; }
+EMSCRIPTEN_KEEPALIVE void web_threads_dump(void) { if (xbox_threads_dump) xbox_threads_dump(); }
 /* Stand-ins for the guest NIC until it is wired: push a frame as if the guest
  * sent it (into TX, which the bridge forwards), and read one the relay left in
  * RX. Two tabs: one web_net_test_send, the other web_net_test_recv. */

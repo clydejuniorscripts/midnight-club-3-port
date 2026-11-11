@@ -152,7 +152,7 @@
   const bootRep = { id: Math.random().toString(36).slice(2, 10), q: [], n: 0, done: false,
     sys: { cores: navigator.hardwareConcurrency || 0, memGB: navigator.deviceMemory || 0,
            ua: (navigator.userAgent.match(/(Chrome|Firefox|Edg|OPR)\/\d+/) || [''])[0], vis: '' } };
-  const BOOTREP_RX = /^\s*\[(BOOT|PLAY|NET|WEB|SAVES|JOIN|GHOST|CAR)]|PCRTC_START|joined room|first frame/;
+  const BOOTREP_RX = /^\s*\[(BOOT|PLAY|NET|WEB|SAVES|JOIN|GHOST|CAR|FREEZE|THREADS)]|PCRTC_START|joined room|first frame/;
   // during play too: errors, failed reads, the game's own warnings (black screens, stalls)
   const PLAYREP_RX = /abort|exception|unreachable|RuntimeError|ABI viol|unhandled|unimpl|FAILED|failed|missing|not found|cannot|error|ASSERT|Quitting|out of memory|\[KERNEL\] .*(Terminate|Bugcheck)|SetDisplayMode/i;
   function bootRepAdd(t) {
@@ -172,6 +172,19 @@
       let m = -1; try { m = Module._web_game_mode(); } catch (_) { return; }
       if (m !== lastMode) { bootRepAdd('[MODE] ' + lastMode + ' -> ' + m); lastMode = m; }
     }, 500); }
+  // Freeze watch: the game drew nothing for 12 s while the tab was shown (a hidden tab may
+  // legitimately stop) -- say so, and log every guest thread's kernel call and who holds the
+  // guest lock ([THREADS], kernel_bridge.c), once per freeze, so the report shows what waits on what.
+  { let lastN = -1, since = 0, said = false;
+    setInterval(() => {
+      let n; try { n = Module._web_frame_count() >>> 0; } catch (_) { return; }
+      const now = performance.now();
+      if (n !== lastN || document.hidden || n === 0) { lastN = n; since = now; said = false; return; }
+      if (said || now - since < 12000) return;
+      said = true;
+      log('[FREEZE] no new frame for ' + Math.round((now - since) / 1000) + ' s (frame ' + n + '); threads:');
+      try { Module._web_threads_dump(); } catch (e) { log('[FREEZE] no thread dump: ' + e); }
+    }, 2000); }
   // F9 (or the M panel's "Report a problem"): the last 400 log lines go to the host, for a
   // problem that only shows on the screen (a black screen, a freeze)
   window.mc3report = function (why) {
