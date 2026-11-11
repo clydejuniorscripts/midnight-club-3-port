@@ -806,7 +806,8 @@
       else if (op === 'mpost') {
         const place = (panel.querySelector('#mtPlace').value || '').trim(), mins = +panel.querySelector('#mtMins').value || 0;
         if (!place) { meetNote = 'Say where.'; renderPanel(); return true; }
-        say({ t: 'meet', place, mins }); meetForm = false; renderPanel();
+        const at = myPos();             // where you are (the relay's own guess by ghost id came up empty in a real game, 2026-11-11)
+        say(Object.assign({ t: 'meet', place, mins }, at && isFinite(at[0]) && isFinite(at[1]) ? { x: at[0], z: at[1] } : {})); meetForm = false; renderPanel();
       }
       else if (op === 'mform') { meetForm = !meetForm; renderPanel(); }
       else if (op === 'mcancel') say({ t: 'meet', op: 'cancel', id: b.dataset.id });
