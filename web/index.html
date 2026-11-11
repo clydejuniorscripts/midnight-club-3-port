@@ -1675,16 +1675,22 @@
       return null;
     }
     const REC = 0x82;                                 // label records are 65 chars apart
-    async function stepCar(row) {                     // right once; resolves to the new name ('' if the press was lost)
-      const before = row.text();
-      await mc3h.right();
-      for (let k = 0; k < Math.max(25, mc3h.hold(0) / 40); k++) {
-        const t = row.text();
-        if (t !== before) { await sl(Math.max(1500, mc3h.hold(0) * 3)); return t; }   // the screen ignores presses ~2 s after a change
-        await sl(120);
+    // One car along (dir 1 = right, -1 = left); resolves to the new name, '' if nothing took.
+    // After a change the screen ignores presses for 3-5 s (it loads the next car's model), so
+    // instead of guessing that wait, it simply presses again every ~0.8 s until the row changes:
+    // an ignored press does nothing, and the step ends as soon as the screen takes one.
+    async function stepCar(row, dir) {
+      const before = row.text(), t0 = vnow(), limit = Math.max(9000, mc3h.hold(0) * 12);
+      while (vnow() - t0 < limit) {
+        await (dir < 0 ? mc3h.left() : mc3h.right());
+        for (let k = 0; k < 4; k++) { const t = row.text(); if (t !== before) return t; await sl(100); }
+        st.carPresses = (st.carPresses || 0) + 1;
       }
       return '';
     }
+    // The order the cars come in (the host's last list, GET /cars), to step the short way round
+    let knownCars = [];
+    fetch('cars', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(d => { if (d && Array.isArray(d.cars)) knownCars = d.cars.map(String); }).catch(() => {});
     // Speed: every step costs ~2 s (the screen ignores presses that long after a change) and a
     // lost press ~3 s, so the row is only touched when a car was asked for, and then only until
     // that car comes up; the whole list is walked (and recorded for the site) only when the car
@@ -1707,17 +1713,26 @@
         await (c < row.index ? mc3h.down() : mc3h.up()); await sl(250);
       }
       if (movieVar('currentselection') !== row.index) throw new Error('could not reach the car row (cursor ' + movieVar('currentselection') + ')');
-      // right until the car asked for comes up, or the row comes round to where it started
-      // (a lost press is made again)
-      const list = [had]; let hit = null;
-      for (let lost = 0; list.length < 80 && lost < 5;) {
-        const t = await stepCar(row); if (!t) { lost++; continue; }
-        lost = 0; const n = carName(t);
+      const tRow = vnow();
+      // the short way round when the order is known (a 3-car list: 2 right = 1 left)
+      let dir = 1;
+      const kw = matchCar(knownCars, CAR_WANT), ih = knownCars.indexOf(had), iw = kw ? knownCars.indexOf(kw) : -1;
+      if (ih >= 0 && iw >= 0) { const n = knownCars.length, right = (iw - ih + n) % n; if (n - right < right) dir = -1; }
+      // along the row until the car asked for comes up, or the row comes round to where it
+      // started (a press the screen ignores is simply made again: stepCar)
+      const list = [had]; let hit = null, steps = 0;
+      st.carPresses = 0;
+      for (let lost = 0; list.length < 80 && lost < 3;) {
+        const t = await stepCar(row, dir); if (!t) { lost++; continue; }
+        lost = 0; steps++; const n = carName(t);
         if (n === list[0]) break;                                              // round once: not there
         list.push(n);
         if (matchCar([n], CAR_WANT)) { hit = n; break; }
       }
+      log('[CAR] car row reached in ' + Math.round((tRow - t0) / 100) / 10 + ' s; ' + steps + ' step(s) ' + (dir < 0 ? 'left' : 'right') +
+          ' in ' + Math.round((vnow() - tRow) / 100) / 10 + ' s (' + st.carPresses + ' ignored presses)');
       if (!hit) {                                   // walked the whole list (and back to the car it had)
+        if (dir < 0) list.splice(1, list.length, ...list.slice(1).reverse());   // back in the game's (rightward) order
         st.cars = list.slice();                     // in the game's order, from the car it had
         log('[CAR] the Arcade screen offers ' + list.length + ': ' + list.join(', ') + ' -- ?CAR=' + CAR_WANT + ' is not one of them: keeping ' + had);
         try { fetch('cars', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cars: list }) }).catch(() => {}); } catch (_) {}
