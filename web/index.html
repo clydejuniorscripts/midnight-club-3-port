@@ -1606,14 +1606,90 @@
       } catch (e) { st.last = String(e && e.message || e); log('[PLAY] ' + st.last); joinFail('The game menu did not respond'); }
       finally { st.busy = false; }
     }
+    // ── Arcade's car row ──
+    const CAR_WANT = (new URLSearchParams(location.search).get('CAR') || '').trim();
+    const carName = s => String(s).replace(/^P\d\s+[^:]*:\s*/, '').trim();       // "P1 Stock: Golf R32" -> "Golf R32"
+    function recText(m, va) {                       // a label record's text (65 UTF-16 chars max)
+      let s = ''; for (let k = 0; k < 65; k++) { const c = m.u8[m.base + va + 2 * k] | (m.u8[m.base + va + 2 * k + 1] << 8); if (!c) break; s += String.fromCharCode(c); }
+      return s;
+    }
+    const isRecord = (m, va, len) => { for (let z = 1; z <= 8; z++) if (m.u8[m.base + va + 2 * (len + z)] | m.u8[m.base + va + 2 * (len + z) + 1]) return false; return true; };
+    // the live car row: a "P1 <kind>: <car>" record right after a "Players: N" record
+    function carRow() {
+      let m; try { m = mem(); } catch (_) { return null; }
+      const P = 0x50, one = 0x31;                     // 'P', '1'
+      for (let va = LABELS0; va < LABELS1; va += 2) {
+        const i = m.base + va;
+        if (m.u8[i] !== P || m.u8[i + 1] || m.u8[i + 2] !== one || m.u8[i + 3] || m.u8[i - 2] || m.u8[i - 1]) continue;
+        const s = recText(m, va); if (!/^P1 [^:]{1,20}: \S/.test(s) || !isRecord(m, va, s.length)) continue;
+        const prev = recText(m, va - REC); if (!/^Players: \d/.test(prev)) continue;
+        let n = 0; while (n < 8 && /\S/.test(recText(m, va - REC * (n + 1))) && isRecord(m, va - REC * (n + 1), recText(m, va - REC * (n + 1)).length)) n++;
+        return { va, index: n, text: () => recText(mem(), va) };     // index: its row on the screen (rows above it)
+      }
+      return null;
+    }
+    const REC = 0x82;                                 // label records are 65 chars apart
+    async function stepCar(row) {                     // right once; resolves to the new name ('' if the press was lost)
+      const before = row.text();
+      await mc3h.right();
+      for (let k = 0; k < Math.max(25, mc3h.hold(0) / 40); k++) {
+        const t = row.text();
+        if (t !== before) { await sl(Math.max(1500, mc3h.hold(0) * 3)); return t; }   // the screen ignores presses ~2 s after a change
+        await sl(120);
+      }
+      return '';
+    }
+    async function pickCar(row) {
+      // the cursor onto the car row (currentselection: the row on screen)
+      for (let i = 0; i < 12; i++) {
+        const c = movieVar('currentselection'); if (c === row.index) break;
+        if (c === null) { await sl(300); continue; }
+        await (c < row.index ? mc3h.down() : mc3h.up()); await sl(250);
+      }
+      if (movieVar('currentselection') !== row.index) throw new Error('could not reach the car row (cursor ' + movieVar('currentselection') + ')');
+      const had = carName(row.text()), list = [had];
+      // the whole list: right until it comes round to the first one again (a lost press is made again)
+      for (let lost = 0; list.length < 80 && lost < 5;) {
+        const t = await stepCar(row); if (!t) { lost++; continue; }
+        lost = 0; const n = carName(t); if (n === list[0]) break; list.push(n);
+      }
+      // the screen lists them starting from the car it had; keep the game's own order from there
+      st.cars = list.slice();
+      log('[CAR] the Arcade screen offers ' + list.length + ': ' + list.join(', '));
+      try { fetch('cars', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cars: list }) }).catch(() => {}); } catch (_) {}
+      let want = had;
+      if (CAR_WANT) {
+        const w = CAR_WANT.toLowerCase(), hit = list.find(n => n.toLowerCase() === w) || (list.filter(n => n.toLowerCase().includes(w)).length === 1 ? list.find(n => n.toLowerCase().includes(w)) : null);
+        if (hit) want = hit; else log('[CAR] ?CAR=' + CAR_WANT + ' is not one of them: keeping ' + had);
+      }
+      for (let i = 0, lost = 0; i < list.length + 2 && carName(row.text()) !== want && lost < 5; i++) { if (!(await stepCar(row))) lost++; }
+      st.car = carName(row.text());
+      log('[CAR] driving the ' + st.car + (CAR_WANT ? ' (asked for ' + CAR_WANT + ')' : ''));
+      for (let i = 0; i < 12 && movieVar('currentselection') !== 0; i++) { await mc3h.up(); await sl(250); }   // back to the top row, as before
+    }
+
     // A, until the game leaves the front end: each press waits for the next screen (a press
     // made while a screen is still flying in is ignored by the game, so it is simply made again).
+    // The first A (Arcade, from the main menu) opens Arcade's setup screen, which is where the
+    // car is picked: its rows are city / mode / "Players: 1" / "P1 Stock: <car>" (measured
+    // 2026-11-11), and left/right on the car row steps through the cars the profile has
+    // (3 for a new profile, and not always the same 3: Golf R32 / H1 / Eclipse and Jetta /
+    // Monte Carlo / GS430 were both seen). So, on that screen, the page reads the whole list
+    // (mc3menu.cars, also recorded on the host for the site's Vehicle picker: POST /cars) and
+    // leaves the row on ?CAR=<name> (matched on the name without "P1 Stock: ", any case) --
+    // or on the car it had, for an unknown or missing name -- then goes on with A.
     async function arcadeToRoam() {
       for (let i = 0; i < 12 && mc3h.mode() === 3; i++) {
         await mc3h.A();
         joinSay('Joining online…', null, Math.min(38, 15 + 6 * (i + 1)));
         const wait = Math.max(1000, mc3h.hold(0) * 1.5);     // longer when the game's frames are slow
         for (let k = 0; k < wait / 100 && mc3h.mode() === 3; k++) await sl(100);
+        if (i === 0) {
+          let row = null;                                      // the setup screen: wait for its car row
+          for (let k = 0; k < Math.max(80, wait / 50) && mc3h.mode() === 3 && !(row = carRow()); k++) await sl(100);
+          if (row) { try { await pickCar(row); } catch (e) { log('[CAR] ' + (e && e.message || e)); } }
+          else log('[CAR] no car row on the Arcade screen: going on with the car it had');
+        }
       }
       st.last = mc3h.mode() === 3 ? 'stopped in mode 3' : 'loading free-roam';
       log('[PLAY] ' + st.last);
@@ -1808,7 +1884,8 @@
                             : (tick % 24 === 2 ? scan(VA0, VA1) : scan(LABELS0, LABELS1));
       if (entered) startOnline();
     }, 125);
-    return { st, scan, startOnline, goOnline, claim, cursor, left, join, joinShow, joinHide };
+    return { st, scan, startOnline, goOnline, claim, cursor, left, join, joinShow, joinHide, carRow, pickCar,
+             get cars() { return st.cars || []; } };   // the cars Arcade offered (names, in menu order)
   })();
 
   // ── Who the player is, from the site: ?NAME=, ?FLAG= (ISO 3166 two letters), ?CREW= ──

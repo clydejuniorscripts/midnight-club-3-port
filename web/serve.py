@@ -21,6 +21,7 @@ stays local-only either way.
 """
 import argparse, collections, hashlib, json, os, pathlib, mimetypes, time
 from aiohttp import web
+import re
 
 # --- access: everything the game needs is public, the extracted disc included.
 # A request that came in through the Cloudflare tunnel carries Cf-Connecting-Ip /
@@ -336,6 +337,39 @@ async def build_file(request):
         return web.Response(text=patched_js(p), content_type="text/javascript")
     return web.FileResponse(p)
 
+# The cars the game's Arcade car-select offers (index.html mc3menu reads them off the screen
+# during Play Online and POSTs them here). The site's Play Online card fetches GET /cars to
+# fill its Vehicle picker. Only the host computer's own page may record the list (a visitor
+# through the tunnel can't plant names); anyone may read it. Kept in web/cars.json.
+CARS = repo / "web" / "cars.json"
+CARS_ORIGINS = {"https://dubedition.xyz", "https://www.dubedition.xyz", "http://localhost:8088", "http://127.0.0.1:8088"}
+_CAR_NAME = re.compile(r"^[A-Za-z0-9 .,'&()/+-]{1,40}$")
+def _cars_cors(request, resp):
+    o = request.headers.get("Origin", "")
+    if o in CARS_ORIGINS:
+        resp.headers["Access-Control-Allow-Origin"] = o
+        resp.headers["Vary"] = "Origin"
+    return resp                                   # (a CORS fetch: the isolate middleware's CORP doesn't apply)
+async def cars_get(request):
+    try:
+        d = json.loads(CARS.read_text()) if CARS.is_file() else {"cars": []}
+    except Exception:
+        d = {"cars": []}
+    return _cars_cors(request, web.json_response(d, headers={"Cache-Control": "public, max-age=60"}))
+async def cars_post(request):
+    if via_tunnel(request):
+        raise web.HTTPForbidden(text="only the host computer records the car list")
+    try:
+        d = json.loads(await request.content.read(16384))
+        cars = [str(c).strip() for c in d.get("cars", [])]
+    except Exception:
+        raise web.HTTPBadRequest(text="expected {\"cars\": [names]}")
+    if not (1 <= len(cars) <= 120) or not all(_CAR_NAME.match(c) for c in cars):
+        raise web.HTTPBadRequest(text="bad car list")
+    out = {"cars": cars, "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    CARS.write_text(json.dumps(out, indent=1))
+    return web.json_response({"saved": len(cars)})
+
 def local_only(request):
     """The disc's bytes stay on the host computer: never served through the
     tunnel. Players coming in over the internet import their own disc instead."""
@@ -412,6 +446,8 @@ app.router.add_get("/{name:mcdub3\\.(js|wasm)}", build_file)
 app.router.add_get("/flags/{cc:[a-z][a-z]}.png", flag_png)
 app.router.add_get("/fonts/{name:[a-z0-9-]+}.woff2", font_file)
 app.router.add_get("/menu-text.json", menu_text)
+app.router.add_get("/cars", cars_get)
+app.router.add_post("/cars", cars_post)
 app.router.add_get("/gc/{v:[0-9a-f]+}/manifest.bin", gc_manifest)
 app.router.add_get("/gc/{v:[0-9a-f]+}/{idx:[0-9]+}/{path:.+}", gc_chunk)
 app.router.add_get("/boot-profile.json", boot_profile)
