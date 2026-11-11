@@ -146,6 +146,9 @@ static struct mc3_ghost_table {
     float    tp_x, tp_y, tp_z, tp_hx, tp_hz;   /* +1512 where (the car's origin), and a forward row (kept for later: the heading isn't changed yet) */
     uint32_t tp_state;      /* +1532 1 done, 0xE.. failed at a step */
     uint32_t gcolor[MC3_GHOSTS]; /* +1536 the page: ghost i's minimap arrow colour, 0xRRGGBBAA (0 = the game's own) */
+    uint8_t  grec[MC3_GHOSTS][224]; /* +1600 the page: ghost i's car record as they sent it -- [0] 1 = present,
+                             *       [1..223] = their record's bytes +4..+0xE2 (paint, parts, plate; no pointers):
+                             *       their real car is built from it, in their own paint */
 } s_ghosts = { .version = 8, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
 
@@ -1269,7 +1272,7 @@ static void pc_frame(void)
 #define RC_ROOM_LOADED (1024 * 1024)       /* heap free needed to build a model already loaded */
 #define RC_ROOM_NEW    (4608 * 1024)       /* ... and one still on the disc (6.9 MB free in San Diego: two) */
 static int32_t  s_rc_room;
-static struct { uint32_t veh, car; int slot; char name[16]; } s_rc[RC_POOL];
+static struct { uint32_t veh, car; int slot; char name[16]; uint32_t look; } s_rc[RC_POOL];   /* look: their record's hash */
 static char     s_rc_bad[16][16];
 static int      s_rc_badn;
 static float    s_rc_next;
@@ -1312,7 +1315,7 @@ static int rc_name_ok(const char *s)
 }
 
 /* a record for this car: the local player's, copied, with the name changed (1 KB, kept) */
-static uint32_t rc_record(const char *nm)
+static uint32_t rc_record(const char *nm, int gi)
 {
     uint32_t setup = MEM32(0x507B20u), slot, rec, mem, k, idx, len = (uint32_t)strlen(nm);
     uint32_t esp0 = g_esp, eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
@@ -1325,6 +1328,8 @@ static uint32_t rc_record(const char *nm)
     mem = g_eax; g_esp = esp0;
     if (!ghost_va_ok(mem)) { g_eax = eax0; g_ecx = ecx0; g_edx = edx0; return 0; }
     for (k = 0; k < 0x400u; k++) MEM8(mem + k) = MEM8(rec + k);
+    if (gi >= 0 && gi < MC3_GHOSTS && s_ghosts.grec[gi][0] == 1u)   /* their own paint, parts and plate */
+        for (k = 0; k < 223u; k++) MEM8(mem + 4u + k) = s_ghosts.grec[gi][1 + k];
     for (k = 0; k < 16u; k++) MEM8(mem + 0xE3u + k) = (uint8_t)(k < len ? nm[k] : 0);
     PUSH32(g_esp, mem + 0xE3u); PUSH32(g_esp, 0x0029D0A6u);
     sub_002426E0();                      /* the car table's index of this name; -1: no such car */
@@ -1352,6 +1357,14 @@ static uint32_t rc_record(const char *nm)
     return mem;
 }
 
+static uint32_t rc_look(int gi)
+{
+    uint32_t h = 2166136261u, k;
+    if (gi < 0 || gi >= MC3_GHOSTS || s_ghosts.grec[gi][0] != 1u) return 0;
+    for (k = 1; k < 224u; k++) h = (h ^ s_ghosts.grec[gi][k]) * 16777619u;
+    return h | 1u;
+}
+
 static void rc_bad(const char *nm)
 {
     strncpy(s_rc_bad[s_rc_badn % 16], nm, 15); s_rc_bad[s_rc_badn % 16][15] = 0; s_rc_badn++;
@@ -1371,6 +1384,8 @@ static void rc_frame(uint32_t mgr, float now)
     for (k = 0; k < MC3_CARS; k++) {
         struct mc3_car *c = &s_ghosts.car[k];
         char nm[16]; const char *name = 0;
+        int gi = -1;
+        uint32_t look = 0;
         nm[0] = 0;
         if (c->veh && s_ghosts.rc_on) {
             uint32_t n = s_ghosts.n > MC3_GHOSTS ? MC3_GHOSTS : s_ghosts.n;
@@ -1378,10 +1393,10 @@ static void rc_frame(uint32_t mgr, float now)
                 struct mc3_ghost g = s_ghosts.g[i];
                 if ((g.on == 1u ? 0x80000000u + (uint32_t)i : g.on) == c->id) break;
             }
-            if (i < (int)n) { memcpy(nm, s_ghosts.gname[i], 16); nm[15] = 0; if (rc_name_ok(nm)) name = nm; }
+            if (i < (int)n) { memcpy(nm, s_ghosts.gname[i], 16); nm[15] = 0; if (rc_name_ok(nm)) { name = nm; gi = i; look = rc_look(i); } }
         }
         for (r = 0; r < RC_POOL; r++) if (s_rc[r].slot == k) break;
-        if (r < RC_POOL && (!name || strcmp(s_rc[r].name, name) || !rc_valid(r))) {   /* not this slot's any more */
+        if (r < RC_POOL && (!name || strcmp(s_rc[r].name, name) || s_rc[r].look != look || !rc_valid(r))) {   /* not this slot's any more */
             if (rc_valid(r)) rc_show(s_rc[r].car, 0u); else s_rc[r].veh = s_rc[r].car = 0;
             s_rc[r].slot = -1; r = RC_POOL;
         }
@@ -1389,10 +1404,11 @@ static void rc_frame(uint32_t mgr, float now)
         if (!name) continue;
         if (r == RC_POOL) {                                  /* one of this model kept from before */
             for (r = 0; r < RC_POOL; r++)
-                if (s_rc[r].slot < 0 && s_rc[r].veh && !strcmp(s_rc[r].name, name) && rc_valid(r)) break;
+                if (s_rc[r].slot < 0 && s_rc[r].veh && !strcmp(s_rc[r].name, name) && s_rc[r].look == look && rc_valid(r)) break;
             if (r < RC_POOL) { s_rc[r].slot = k; rc_show(s_rc[r].car, 1u); }
         }
-        if (r == RC_POOL && now >= s_rc_next) {             /* or a new one */
+        if (r == RC_POOL && look && now >= s_rc_next) {     /* or a new one -- once their record has come (a
+                                                              * build before it would need a second, of ~1.8 MB) */
             int b, nb = s_rc_badn < 16 ? s_rc_badn : 16;
             for (b = 0; b < nb; b++) if (!strcmp(s_rc_bad[b], name)) break;
             if (b == nb) {
@@ -1404,7 +1420,7 @@ static void rc_frame(uint32_t mgr, float now)
                     s_rc_next = now + 0.5f;
                     if (s_rc[r].veh && rc_valid(r)) rc_show(s_rc[r].car, 0u);
                     s_rc[r].veh = s_rc[r].car = 0; s_rc[r].slot = -1;
-                    rec = rc_record(name);
+                    rec = rc_record(name, gi);
                     if (rec) res = rc_build_rec(rec);
                     s_ghosts.rc_last = res;
                     {   uint32_t hp = MEM32(0x4F3918u);
@@ -1412,7 +1428,7 @@ static void rc_frame(uint32_t mgr, float now)
                                 s_rcb_veh, s_rcb_car, s_rc_room / 1024, hp ? (int)(MEM32(hp + 0xCu) - MEM32(hp + 0x10u)) / 1024 : -1); }
                     if (res == 1u) {
                         s_rc[r].veh = s_rcb_veh; s_rc[r].car = s_rcb_car; s_rc[r].slot = k;
-                        memcpy(s_rc[r].name, name, 16);
+                        memcpy(s_rc[r].name, name, 16); s_rc[r].look = look;
                         s_ghosts.rc_built++;
                         if (!rc_valid(r)) {
                             fprintf(stderr, "[REALCAR] built car doesn't look right: vt %08X %08X\n", MEM32(s_rcb_car), MEM32(s_rcb_car + 8u));

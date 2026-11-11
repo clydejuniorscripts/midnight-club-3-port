@@ -876,6 +876,7 @@
     }
     function onOne(bytes) { for (const cb of listeners) { try { cb(bytes); } catch (_) {} }
       if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x48 && bytes[2] === 0x53 && bytes[3] === 0x54) return;  // 'GHST' ghost frame — not NIC traffic
+      if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x52 && bytes[2] === 0x45 && bytes[3] === 0x43) return;  // 'GREC' car record — not NIC traffic
       if (maps()) pushRx(bytes); }
     // 'GBAT' (the relay's batch=1): many frames in one message, each as u16 length + bytes --
     // one browser event for ~20 ms of everyone instead of one per frame (200 players starved
@@ -1035,6 +1036,26 @@
   // RE and no cross-session pointer needed — each browser self-locates its car.
   window.mc3ghost = (function () {
     const MAGIC = 0x54534847;                 // 'GHST' little-endian
+    // 'GREC' (every 5 s while in free-roam): u32 id, then the local car record's bytes +4..+0xE2 --
+    // paint, parts and plate, no pointers (dumped 2026-11-11) -- so the others build this player's
+    // real car in its own paint (table v8 grec, minimap_ghosts.inc.c rc_record)
+    const REC_MAGIC = 0x43455247, REC_LEN = 223;
+    let recAt = 0;
+    function myRecord() {
+      try {
+        const b = Module._web_mem_base() >>> 0, u = new Uint32Array(wasmMemory.buffer), m8 = new Uint8Array(wasmMemory.buffer);
+        const rd = va => u[(b + va) >>> 2] >>> 0, setup = rd(0x507B20); if (setup < 0x80000000 || setup >= 0x84000000) return null;
+        let slot = rd(setup + 0x3D4); if (slot > 7) slot = 0;
+        const rec = rd(setup + 0x11C + slot * 0x2C); if (rec < 0x80000000 || rec >= 0x84000000 || rd(rec) !== 0x412170) return null;
+        return m8.slice(b + rec + 4, b + rec + 4 + REC_LEN);
+      } catch (_) { return null; }
+    }
+    function sendRecord() {
+      const r = myRecord(); if (!r) return;
+      const out = new Uint8Array(8 + REC_LEN), dv = new DataView(out.buffer);
+      dv.setUint32(0, REC_MAGIC, true); dv.setUint32(4, myId, true); out.set(r, 8);
+      try { mc3net.send(out); } catch (_) {}
+    }
     const myId = (window.mc3id && mc3id.gid) || ((Math.random() * 0xFFFFFFFF) >>> 0);   // the player id's first 32 bits (social.js)
     let myName = (localStorage.getItem('mc3.name') || ((location.hash + location.search).match(/name=([A-Za-z0-9_ ]{1,10})/) || [])[1] || ('Player' + myId.toString(16).slice(0, 2))).toString().replace(/[^A-Za-z0-9_ ]/g, '').trim().slice(0, 10) || 'Player';
     const others = new Map();                 // id -> {x,y,z,h,name,cc,crew,t,sx,sz}
@@ -1272,6 +1293,10 @@
         f[g + 3] = Math.cos(o.h); f[g + 4] = Math.sin(o.h); u[g + 5] = carKey(id);
         if (u[i] >= 6) u[i + 273 + n] = carKind(o.car);         // their car's kind: the nearest traffic model
         if (u[i] >= 8) u[i + 384 + n] = arrowColour(id);         // v8 +1536: their minimap arrow's colour (0xRRGGBBAA)
+        if (u[i] >= 8) {                                         // v8 +1600: their car record (1 = present, then 223 bytes)
+          const g8 = new Uint8Array(wasmMemory.buffer, p + 1600 + n * 224, 224);
+          if (o.rec) { g8.set(o.rec, 1); g8[0] = 1; } else if (g8[0]) g8[0] = 0;   // (slots follow the nearest-first order)
+        }
         if (u[i] >= 8) {                                         // v8: their car by its internal name, for a real car of it
           const nm = /^vp_[a-z0-9_]{2,12}$/.test(o.car || '') ? o.car : '', b8 = new Uint8Array(wasmMemory.buffer, p + 1192 + n * 16, 16);
           for (let k = 0; k < 16; k++) b8[k] = k < nm.length ? nm.charCodeAt(k) : 0;
@@ -1564,10 +1589,16 @@
       dv.setFloat32(VEL_AT, vx, true); dv.setFloat32(VEL_AT + 4, vz, true);
       for (let k = 0; k < CARLEN; k++) dv.setUint8(CAR_AT + k, myCar.charCodeAt(k) || 0);
       try { mc3net.send(new Uint8Array(dv.buffer)); } catch (_) {}
+      if (tq - recAt > 5000) { recAt = tq; sendRecord(); }
     }
     function onFrame(bytes) {
       if (bytes.length < 25) return;
       const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      if (dv.getUint32(0, true) === REC_MAGIC) {             // their car record: paint, parts, plate
+        const rid = dv.getUint32(4, true); if (rid === myId || bytes.length < 8 + REC_LEN) return;
+        const o = others.get(rid); if (o) o.rec = bytes.slice(8, 8 + REC_LEN);
+        return;
+      }
       if (dv.getUint32(0, true) !== MAGIC) return;
       const id = dv.getUint32(5, true); if (id === myId) return;
       const o = others.get(id) || {};                          // keep sx/sz across updates for smoothing

@@ -76,6 +76,17 @@ def frame(bot_id, x, y, z, heading, name, cc="", crew="", vx=0.0, vz=0.0, car=""
     return struct.pack("<4sBIffff10s2s10sff16s", b"GHST", 1, bot_id, x, y, z, heading,
                        name.encode()[:10], cc.encode()[:2], crew.encode()[:10], vx, vz, car.encode()[:16])
 
+# 'GREC' car records (paint, parts, plate) the bots send every 5 s, from bot_records.json: their real
+# cars are built from them (the page's sendRecord); bot k sends record k % count
+try:
+    _recs = json.load(open(pathlib.Path(__file__).with_name("bot_records.json")))
+    RECORDS = [bytes.fromhex(v) for k, v in sorted(_recs.items()) if not k.startswith("_")]
+except Exception:
+    RECORDS = []
+
+def record_frame(bot_id, rec):
+    return b"GREC" + struct.pack("<I", bot_id) + rec[:223].ljust(223, b"\0")
+
 STILL = 0                                      # --still N: the first N bots stand still (tests)
 PARK = None                                    # --park X,Z: where they stand (else their route's start)
 CARS = ["vp_jetta_03", "vp_golfr32_04", "vp_eclipse_04", "vp_lancer_04", "vp_350z_04", "vp_srt4_04"]   # --cars a,b,...
@@ -98,8 +109,11 @@ async def bot(session, relay, room, k):
         try:
             async with session.ws_connect(f"{relay}/lan?room={room}&name={name}&listen=0", heartbeat=20) as ws:
                 print(f"{name}: in room {room}", flush=True)
-                last = time.monotonic()
+                last = time.monotonic(); rec_at = 0.0
                 while not stopping and not ws.closed:
+                    if RECORDS and time.monotonic() - rec_at > 5.0:
+                        rec_at = time.monotonic()
+                        await ws.send_bytes(record_frame(bot_id, RECORDS[k % len(RECORDS)]))
                     now = time.monotonic(); dt = now - last; last = now
                     s += speed * dt
                     x, z, vx, vz = route_at(route, s + (0.5 if speed == 0 else 0))   # parked: a direction to face
