@@ -2863,7 +2863,11 @@
     // what it replaces), then a backup if the saves changed. Asks the browser not to evict
     // this site's storage (Chrome decides by itself, without asking the player).
     async function beforeBoot() {
-      try { if (navigator.storage.persist) await navigator.storage.persist(); } catch (_) {}
+      // Not in Firefox: there it opens an "Allow ... to store data in persistent storage?" pop-up
+      // that holds the keyboard -- players spawned and couldn't drive (owner, 2026-11-11; seen in
+      // Firefox 160 here). Saves still work there (OPFS), the browser just may evict them under
+      // disk pressure. Never awaited: the boot doesn't wait on a question.
+      try { if (navigator.storage.persist && !/firefox/i.test(navigator.userAgent)) navigator.storage.persist().catch(() => {}); } catch (_) {}
       try {
         const d = await mc3Dir();
         let pending = null;
