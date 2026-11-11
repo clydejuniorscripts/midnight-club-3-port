@@ -284,6 +284,20 @@ async def main():
         check(lm["host"] == r2.pid, "host leaves: the other member hosts")
         await r2.say(t="lobby", op="leave"); await asyncio.sleep(0.5)
         check(not [x for x in r3.got(t="lobbies")[-1]["list"] if x["id"] == lid], "empty lobby removed")
+
+        # 10. same course: each member's game reports sameCourse + a course hash
+        c1, c2 = P("Cy"), P("Di")
+        for q in (c1, c2): await q.open(sess, base, lan=False)
+        await asyncio.sleep(0.1)
+        await c1.say(t="lobby", op="create", name="Seeded", mode="cruise"); await asyncio.sleep(0.5)
+        lid = [x for x in c2.got(t="lobbies")[-1]["list"] if x["name"] == "Seeded"][0]["id"]
+        await c2.say(t="lobby", op="join", id=lid); await c2.say(t="lobby", op="ready", on=True); await asyncio.sleep(0.1)
+        await c1.say(t="lobby", op="course", same=True, check="abc"); await asyncio.sleep(0.1)
+        check(not any(m["course"] for m in c1.got(t="lobby")[-1]["members"]), "course ignored before the race starts")
+        await c1.say(t="lobby", op="start"); await asyncio.sleep(0.2)
+        await c1.say(t="lobby", op="course", same=True, check="abc"); await c2.say(t="lobby", op="course", same=True, check="abd"); await asyncio.sleep(0.2)
+        mem = {m["name"]: m["course"] for m in c1.got(t="lobby")[-1]["members"]}
+        check(mem == {"Cy": {"same": True, "check": "abc"}, "Di": {"same": True, "check": "abd"}}, f"each member's course reaches the lobby: {mem}")
     await srv.close()
     print("SUMMARY", "OK" if not fails else f"{fails} FAILED")
 

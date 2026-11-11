@@ -622,6 +622,8 @@
       if (window.mc3menu && typeof mc3menu.raceStart === 'function') {
         Promise.resolve().then(() => mc3menu.raceStart(arg)).then(r => {
           if (r && r.mode && raceStarted === L.race) { raceMode = String(r.mode); if (S.race) S.race.mode = raceMode; }
+          // the course the game got: same for everyone (the race seed) and its hash, compared in the lobby
+          if (r && raceStarted === L.race && (r.sameCourse !== undefined || r.check)) say({ t: 'lobby', op: 'course', same: !!r.sameCourse, check: String(r.check || '') });
           sysLine('Race on!'); }, e => {
           raceMsg = 'The game could not be put into the race: ' + (e && e.message || e) + '. Pick it in Arcade: ' + setText(L.settings); sysLine(raceMsg, true); renderPanel(); });
       } else {
@@ -679,6 +681,7 @@
                                            : '<button data-op="rready" class="' + (meM.ready ? 'on' : '') + '">' + (meM.ready ? 'Ready ✓' : 'Ready') + '</button>') +
                '<button data-op="rleave">Leave</button></div>';
         } else h += '<div class="row">' + (host ? '<button data-op="rcancel">Back to the lobby</button>' : '') + '<button data-op="rleave">Leave</button></div>';
+        if (L.state !== 'open') h += courseHtml(L);
         if (raceMake && host && L.state === 'open') h += raceForm(L);
         if (raceMsg) h += '<div class="note">' + esc(raceMsg) + '</div>';
       } else if (raceMake) {
@@ -697,6 +700,19 @@
         h += '<div class="dim" style="margin-top:4px">Last race: ' + lastResults.list.map(r => r.rank + '. ' + esc(r.name) + ' ' + fmt(r.ms)).join(' · ') + '</div>';
       }
       return h;
+    }
+    // the course: every member's game reports (raceStart: sameCourse, check); one hash for all is
+    // the same course, a member with another one is flagged
+    function courseHtml(L) {
+      const rep = L.members.filter(m => m.course), wait = L.members.length - rep.length;
+      if (!rep.length) return '';
+      if (rep.some(m => !m.course.same)) return '<div class="dim">Each racer has their own course this time.</div>';
+      const count = {}; for (const m of rep) count[m.course.check] = (count[m.course.check] || 0) + 1;
+      const keys = Object.keys(count).sort((a, b) => count[b] - count[a]), main = keys[0];
+      if (keys.length > 1 && count[keys[1]] === count[main]) return '<div class="note err">⚠ The racers&#39; courses differ: their times may not compare.</div>';
+      const odd = rep.filter(m => m.course.check !== main);
+      if (odd.length) return '<div class="note err">⚠ ' + odd.map(m => esc(m.name)).join(', ') + (odd.length === 1 ? ' has' : ' have') + ' a different course from the others: their times may not compare.</div>';
+      return '<div class="note">✓ Same course for everyone' + (wait ? ' (' + wait + ' still loading)' : '') + '.</div>';
     }
     function raceForm(L) {
       const o = OPTS(), st = L ? L.settings : { mode: o.modes[0], city: o.cities[0], track: '', laps: 2, traffic: false };

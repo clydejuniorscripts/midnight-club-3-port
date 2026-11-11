@@ -725,7 +725,7 @@ def lobby_msg(L):
             "max": L["max"], "state": L["state"], "settings": L["settings"], "room": L["room"], "race": L.get("race"),
             "start_at": L.get("start_at"), "now": time.time(),
             "members": [{"pid": p, "name": m["name"], "cc": m["cc"], "crew": tag_of(p), "ready": m["ready"], "online": p in on,
-                         "result": m.get("result")} for p, m in L["members"].items()]}
+                         "result": m.get("result"), "course": m.get("course")} for p, m in L["members"].items()]}
 
 
 _lobbies_dirty = False
@@ -810,6 +810,11 @@ def lobby_op(c, op, a):
         if L["state"] != "open":
             return False, ""
         L["members"][me]["ready"] = bool(a.get("on", True)); lobbies_changed(L); return True, ""
+    if op == "course":                            # what the menu drive put this player's game into
+        if L["state"] not in ("countdown", "racing"):
+            return False, ""
+        L["members"][me]["course"] = {"same": bool(a.get("same")), "check": _clean(a.get("check"), 64, r"[^A-Za-z0-9_:.-]")}
+        lobbies_changed(L); return True, ""
     if op == "result":                            # a finished race: time (ms), position (from the game)
         if L["state"] != "racing":
             return False, "No race running."
@@ -855,6 +860,7 @@ def lobby_op(c, op, a):
         if not all(m["ready"] for p, m in L["members"].items() if p != me):
             return False, "Not everyone is ready."
         L["state"] = "countdown"; L["start_at"] = time.time() + COUNTDOWN
+        for m in L["members"].values(): m.pop("course", None); m.pop("result", None)
         L["race"] = L["id"] + "-" + str(int(time.time()))
         lobbies_changed(L)
         def go(lid=L["id"], race=L["race"]):
