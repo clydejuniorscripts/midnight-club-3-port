@@ -51,6 +51,8 @@ extern void sub_000B0A50_gen(void);
 extern void sub_000AC700(void);
 extern void sub_00291900(void);
 extern void sub_00299A60(void);
+static uint32_t s_pc_player;     /* the local player object, from sub_00291900(0) each HUD frame (real cars) */
+static void pc_frame(void);      /* real cars, stage 1 (below); once a frame from cars_frame */
 
 #define MC3_GHOSTS 16
 #define MC3_CARS 8
@@ -113,6 +115,14 @@ static struct mc3_ghost_table {
     uint32_t gclass[MC3_GHOSTS]; /* +1092 the page: what kind of car ghost i chose (1 car,
                              *       2 truck/SUV, 3 van; 0 unknown), so the borrowed traffic car
                              *       is the nearest kind the city has (model_for) */
+    /* -- real cars, stage 1 (a proof: one extra car of the local player's own model) -- */
+    uint32_t pc_req;        /* +1156 the page: 1 = build it, 2 = take it away */
+    uint32_t pc_state;      /* +1160 0 none, 1 built and drawn, 0xE.. failed at a step */
+    uint32_t pc_veh;        /* +1164 its vehicle object (VEH) */
+    uint32_t pc_car;        /* +1168 its car (VEH+0xC) */
+    float    pc_side;       /* +1172 how far to the local car's side it stands (units; 0 = 4) */
+    uint32_t car_max;       /* +1176 the page: other players' cars to draw at most (1..8; 0 = 8),
+                             *       from the frame rate; the nearest players get them */
 } s_ghosts = { .version = 6, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
 
@@ -211,6 +221,7 @@ void sub_000B0A50(void)
         PUSH32(g_esp, 0x000B0A83u);
         sub_00291900();
         player = g_eax;
+        if (ghost_va_ok(player)) s_pc_player = player;
         g_esp = esp0;
         if (ghost_va_ok(player)) {
             g_ecx = player;
@@ -458,9 +469,10 @@ static void cars_frame(uint32_t mgr, float now)
     float dt = now - s_car_last_time, px, pz, rin, rout, w;
     uint32_t n = s_ghosts.n, key[MC3_GHOSTS];
     struct mc3_ghost gh[MC3_GHOSTS];
-    int i, k, used = 0;
+    int i, k, used = 0, lim;
 
     s_car_last_time = now;
+    pc_frame();
     if (!(dt > 0.0f)) dt = 0.0f;
     if (dt > 0.1f) dt = 0.1f;
     s_ghosts.car_frames++;
@@ -533,7 +545,38 @@ static void cars_frame(uint32_t mgr, float now)
         used++;
     }
 
-    for (i = 0; i < (int)n; i++) {       /* players near enough who have no car yet */
+    /* Crowd limit: car_max (the page's, from the frame rate) cars at most, and the nearest players
+     * get them -- a car is handed from the farthest player to a nearer one only if that one is
+     * 30 units nearer, so two players at about the same distance don't swap it back and forth. */
+    lim = (s_ghosts.car_max >= 1u && s_ghosts.car_max <= MC3_CARS) ? (int)s_ghosts.car_max : MC3_CARS;
+    {
+        float need = 1.0e30f;
+        for (i = 0; i < (int)n; i++)
+            if (key[i]) {
+                float dx = gh[i].x - px, dz = gh[i].z - pz, d2 = dx * dx + dz * dz;
+                if (d2 < rin * rin && d2 < need) need = d2;
+            }
+        while (used > lim || (need < 1.0e29f && used >= lim)) {
+            int far = -1;
+            float fd = -1.0f;
+            for (k = 0; k < MC3_CARS; k++) {
+                struct mc3_car *c = &s_ghosts.car[k];
+                float dx, dz, d2;
+                if (!c->veh) continue;
+                dx = c->x - px; dz = c->z - pz; d2 = dx * dx + dz * dz;
+                if (d2 > fd) { fd = d2; far = k; }
+            }
+            if (far < 0) break;
+            if (used <= lim) {               /* full: a handover, only to someone clearly nearer */
+                if (sqrtf(fd) < sqrtf(need) + 30.0f) break;
+                need = 1.0e30f;              /* one a frame */
+            }
+            car_free(far, 0, now);
+            used--;
+        }
+    }
+
+    for (i = 0; i < (int)n; i++) {       /* players near enough who have no car yet (nearest first: the page's order) */
         float dx, dz, hl;
         uint32_t veh;
         struct mc3_car *c;
@@ -548,7 +591,7 @@ static void cars_frame(uint32_t mgr, float now)
             }
         if (wait) continue;
         for (k = 0; k < MC3_CARS; k++) if (!s_ghosts.car[k].veh) break;
-        if (k == MC3_CARS) break;
+        if (k == MC3_CARS || used >= lim) break;
         veh = car_pick(mgr, px, pz);
         if (!veh) break;
         { int sp = spare_of(veh); if (sp >= 0) s_spare[sp] = 0; }   /* a spare no more */
@@ -872,6 +915,98 @@ void sub_0006DFB0(void)
     } else want = 0;
     sub_0006DFB0_gen();                  /* the game's own draw; pops its argument */
     if (want) { MEM32(veh + 0x138u) = t138; MEM32(veh + 0x20u) = t20; MEM8(veh + 0xB5u) = b5; MEM8(veh + 0x16Cu) = c16c; }
+}
+
+/* ── Real cars, stage 1: build a car the way the game builds a player's, and draw it ────────
+ *
+ * mc3-player-cars-re.md. The player constructor (sub_00292150) builds its vehicle with a
+ * factory object on its stack: sub_0029C6D0(this; name, 0, slot, record, flag, controller)
+ * (ret 0x18), sub_0029D090(this) -> the vehicle (VEH), sub_0029C720(this) its destructor; the
+ * record is [[0x507B20] + 0x11C + slot * 0x2C] and the name the record's +0xE3. Here: the local
+ * player's own record and name (its model is loaded: nothing to read from the disc), slot 7, no
+ * controller. The factory registers the vehicle for physics and the per-frame driving update;
+ * the game's own park (sub_000EC950(VEH): out of the physics level and the update, car hidden)
+ * takes it out of both, and sub_000885C0(car + 8, 1) links the car to its model's draw list
+ * again. Then its draw matrix (car + 0xA0, position + 0xC4) is ours: the local car's, moved
+ * pc_side units to its right, every frame -- a car of your model beside you, following you.
+ * pc_req 1 builds it, 2 parks it for good. Stage 2 drives it from a player's positions. */
+extern void sub_0029C6D0(void);
+extern void sub_0029D090(void);
+extern void sub_0029C720(void);
+extern void sub_000EC950(void);
+extern void sub_000885C0(void);
+
+static uint32_t pc_build(void)
+{
+    uint32_t setup = MEM32(0x507B20u), slot, record, fac, veh = 0;
+    uint32_t ebx0 = g_ebx, esi0 = g_esi, edi0 = g_edi, ebp0 = g_ebp, esp0 = g_esp, eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
+    if (!ghost_va_ok(setup)) return 0xE1u;
+    slot = MEM32(setup + 0x3D4u);
+    if (slot > 7u) slot = 0;
+    record = MEM32(setup + 0x11Cu + slot * 0x2Cu);
+    if (!ghost_va_ok(record)) return 0xE2u;
+    fac = (g_esp - 0x600u) & ~0xFu;      /* the factory object, on this thread's stack like the game's */
+    g_esp = fac - 0x20u;
+    PUSH32(g_esp, 0xFFFFFFFFu);          /* no controller */
+    PUSH32(g_esp, 1u);                   /* flag (setup entry +0x18 set) */
+    PUSH32(g_esp, record);
+    PUSH32(g_esp, 7u);                   /* slot: not the local player's */
+    PUSH32(g_esp, 0u);
+    PUSH32(g_esp, record + 0xE3u);       /* the car's name, as the record has it */
+    PUSH32(g_esp, 0x00292341u);
+    g_ecx = fac; sub_0029C6D0();
+    g_esp = fac - 0x20u;
+    PUSH32(g_esp, 0x0029234Au);
+    g_ecx = fac; sub_0029D090();
+    veh = g_eax;
+    g_esp = fac - 0x20u;
+    PUSH32(g_esp, 0x002923C3u);
+    g_ecx = fac; sub_0029C720();
+    g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
+    if (!ghost_va_ok(veh)) return 0xE3u;
+    s_ghosts.pc_veh = veh;
+    s_ghosts.pc_car = MEM32(veh + 0xCu);
+    if (!ghost_va_ok(s_ghosts.pc_car)) return 0xE4u;
+    /* out of the physics and the driving update, then drawn again */
+    PUSH32(g_esp, 0x00291690u);
+    g_ecx = veh; sub_000EC950();
+    g_esp = esp0;
+    PUSH32(g_esp, 1u);
+    PUSH32(g_esp, 0x000EC9A0u);
+    g_ecx = s_ghosts.pc_car + 8u; sub_000885C0();
+    g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
+    return 1u;
+}
+
+/* once per frame (from cars_frame): build on request, then keep it beside the local car */
+static void pc_frame(void)
+{
+    uint32_t veh, car, lcar, k;
+    float side, rx, ry, rz;
+    if (s_ghosts.pc_req == 1u && !s_ghosts.pc_veh) {
+        s_ghosts.pc_req = 0;
+        s_ghosts.pc_state = pc_build();
+        fprintf(stderr, "[REALCAR] build: state %X, vehicle %08X, car %08X\n",
+                s_ghosts.pc_state, s_ghosts.pc_veh, s_ghosts.pc_car);
+    }
+    if (s_ghosts.pc_req == 2u && s_ghosts.pc_car) {           /* away: hidden, kept (not freed yet) */
+        uint32_t esp0 = g_esp, ecx0 = g_ecx;
+        s_ghosts.pc_req = 0;
+        PUSH32(g_esp, 0u); PUSH32(g_esp, 0x000EC9A0u);
+        g_ecx = s_ghosts.pc_car + 8u; sub_000885C0();
+        g_esp = esp0; g_ecx = ecx0;
+        s_ghosts.pc_state = 2u;
+    }
+    if (s_ghosts.pc_state != 1u) return;
+    veh = s_ghosts.pc_veh; car = s_ghosts.pc_car;
+    if (!ghost_va_ok(s_pc_player) || !ghost_va_ok(MEM32(s_pc_player + 0x14u))) return;
+    lcar = MEM32(MEM32(s_pc_player + 0x14u) + 0xCu);
+    if (!ghost_va_ok(lcar) || !ghost_va_ok(car) || lcar == car) return;
+    side = s_ghosts.pc_side > 0.0f ? s_ghosts.pc_side : 4.0f;
+    for (k = 0; k < 12; k++) MEMF(car + 0xA0u + 4u * k) = MEMF(lcar + 0xA0u + 4u * k);
+    rx = MEMF(lcar + 0xA0u); ry = MEMF(lcar + 0xA4u); rz = MEMF(lcar + 0xA8u);   /* its right row */
+    MEMF(car + 0xC4u) += rx * side; MEMF(car + 0xC8u) += ry * side; MEMF(car + 0xCCu) += rz * side;
+    (void)veh;
 }
 
 /* ── USB: a transfer cleanup that could never end (the free-roam freeze, 2026-11-11) ──────

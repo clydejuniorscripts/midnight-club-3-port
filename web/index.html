@@ -1225,6 +1225,7 @@
     let gt = 0, selfSeq = -1, selfAt = 0, selfPos = null, selfFwd = null;
     const GMAX = 16;
     let nearList = [], nearAt = 0;                             // others nearest first (engineSync)
+    let fpsAt = 0, fpsN = 0, fpsVal = 0;                       // the game's frame rate (crowd limit)
     function table() {
       if (!gt && typeof Module !== 'undefined' && Module._web_ghost_table && typeof wasmMemory !== 'undefined') {
         try { gt = Module._web_ghost_table() >>> 0; } catch (_) {}
@@ -1243,7 +1244,9 @@
       // test sent the first 16 heard, wherever they were, and left nearby players without an
       // arrow or a car)
       let list = others;
-      if (others.size > GMAX && selfPos) {                     // sorted at most every 200 ms
+      // nearest first always (sorted at most every 200 ms): the engine hands its cars out in this
+      // order, so the nearest players get one (crowd limit, car_max below)
+      if (others.size > 1 && selfPos) {
         if (!(now - nearAt < 200) || nearList.length !== others.size) {
           const px = selfPos[0], pz = selfPos[2];
           nearList = [...others].sort((a, b) => ((a[1].x - px) ** 2 + (a[1].z - pz) ** 2) - ((b[1].x - px) ** 2 + (b[1].z - pz) ** 2));
@@ -1264,6 +1267,17 @@
         n++;
       }
       u[i + 17] = n;
+      // crowd limit (table v6 +1176 car_max): cars for other players by the game's frame rate --
+      // under 18 fps 4, under 25 fps 6, else 8 -- from the renderer's frame count over ~3 s, so a
+      // moment's hitch doesn't change it
+      if (u[i] >= 6) {
+        const rc = renderCount();
+        if (rc >= 0) {
+          if (!fpsAt || now - fpsAt > 3000) { if (fpsAt && rc > fpsN) fpsVal = (rc - fpsN) * 1000 / (now - fpsAt); fpsAt = now; fpsN = rc; }
+          const want = fpsVal ? (fpsVal < 18 ? 4 : fpsVal < 25 ? 6 : 8) : 8;
+          if (u[i + 294] !== want) u[i + 294] = want;
+        }
+      }
       if (u[i] >= 5 && NOCARS && u[i + 114]) u[i + 114] = 0;      // ?CARS=0: arrows and tags only
       // online (the player came in through Play Online; mc3menu.st.online): no pedestrians and
       // no traffic but the other players' cars -- the engine reads it at city load and every
@@ -1606,7 +1620,13 @@
              carTune(o) { const p = table(); if (!p) return false; const u = new Uint32Array(wasmMemory.buffer), f = new Float32Array(wasmMemory.buffer), i = p >>> 2; if (u[i] < 5) return false;
                if ('on' in o) u[i + 114] = o.on ? 1 : 0; if ('yoff' in o) f[i + 115] = o.yoff; if ('rin' in o) f[i + 116] = o.rin; if ('rout' in o) f[i + 117] = o.rout; if ('omega' in o) f[i + 118] = o.omega; if ('solid' in o) u[i + 222] = o.solid ? 1 : 0;
                if ('arrowMode' in o) u[i + 255] = o.arrowMode >>> 0; if ('arrowLift' in o) f[i + 256] = o.arrowLift; return true; },
-             carOf, get cam() { return camVA ? { va: camVA, m: Array.from(camAt(camVA) || []) } : null; } };
+             carOf, get cam() { return camVA ? { va: camVA, m: Array.from(camAt(camVA) || []) } : null; },
+             // real cars, stage 1 (minimap_ghosts.inc.c pc_*; table +1156..+1172): realCar(1) builds a
+             // car of your own model beside you, realCar(2) hides it; realCar() reads the state
+             realCar(req, side) { const p = table(); if (!p) return null; const u = new Uint32Array(wasmMemory.buffer), f = new Float32Array(wasmMemory.buffer), i = p >>> 2;
+               if (u[i] < 6) return 'engine without real cars';
+               if (side) f[i + 293] = side; if (req) u[i + 289] = req;
+               return { state: u[i + 290].toString(16), veh: u[i + 291].toString(16), car: u[i + 292].toString(16) }; } };
   })();
 
   // ── Menu text: reword the game's own on-screen text ──────────────────────
