@@ -149,6 +149,9 @@ static struct mc3_ghost_table {
     uint8_t  grec[MC3_GHOSTS][224]; /* +1600 the page: ghost i's car record as they sent it -- [0] 1 = present,
                              *       [1..223] = their record's bytes +4..+0xE2 (paint, parts, plate; no pointers):
                              *       their real car is built from it, in their own paint */
+    uint32_t self_car;      /* +5184 the local player's car object (VEH+0xC): the page reads the name of the
+                             *       model it is drawn with ([[car+0x18]+0xC]) -- the setup record's name can be
+                             *       another car's after the load */
 } s_ghosts = { .version = 8, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
 
@@ -271,7 +274,10 @@ void sub_000B0A50(void)
         PUSH32(g_esp, 0x000B0A83u);
         sub_00291900();
         player = g_eax;
-        if (ghost_va_ok(player)) s_pc_player = player;
+        if (ghost_va_ok(player)) {
+            s_pc_player = player;
+            if (ghost_va_ok(MEM32(player + 0x14u))) s_ghosts.self_car = MEM32(MEM32(player + 0x14u) + 0xCu);
+        }
         g_esp = esp0;
         if (ghost_va_ok(player)) {
             g_ecx = player;
@@ -1176,7 +1182,7 @@ static void pc_probe(void)
  * them all by the same amount puts the car there for good (the holder alone was written back by
  * the physics the next step); the city streams the new place in a moment later. The physics
  * level is told after (level->vtbl[0x20](handle), as car_tell_level), which files the car in its
- * new grid cell. Heading and speed are kept as they were (tp_hx/hz unused for now). */
+ * new grid cell. The car is turned to tp_hx/hz (if given) and stopped. */
 static void tp_frame(void)
 {
     uint32_t veh, hold, car, sim, phys, lvl, handle, k;
@@ -1204,6 +1210,26 @@ static void tp_frame(void)
     }
     MEMF(hold + 0x34u) += dx; MEMF(hold + 0x38u) += dy; MEMF(hold + 0x3Cu) += dz;
     MEMF(car + 0xC4u) += dx;  MEMF(car + 0xC8u) += dy;  MEMF(car + 0xCCu) += dz;
+    /* facing the way asked (tp_hx/hz: a forward row, out of the back), level: the rotation rows of
+     * the physics matrix (phys +0x18), the holder's (+0x10) and the drawn one (car +0xA0) */
+    {
+        float hl = sqrtf(s_ghosts.tp_hx * s_ghosts.tp_hx + s_ghosts.tp_hz * s_ghosts.tp_hz), rot[9];
+        if (hl > 1.0e-3f && isfinite(hl)) {
+            float hx = s_ghosts.tp_hx / hl, hz = s_ghosts.tp_hz / hl;
+            rot[0] = hz; rot[1] = 0.0f; rot[2] = -hx;       /* right */
+            rot[3] = 0.0f; rot[4] = 1.0f; rot[5] = 0.0f;    /* up */
+            rot[6] = hx; rot[7] = 0.0f; rot[8] = hz;        /* forward (out of the back) */
+            for (k = 0; k < 9; k++) {
+                MEMF(phys + 0x18u + 4u * k) = rot[k];
+                MEMF(phys + 0xECu + 4u * k) = rot[k];      /* its second matrix (position +0x110): without it the turn is undone */
+                MEMF(hold + 0x10u + 4u * k) = rot[k];
+                MEMF(car + 0xA0u + 4u * k) = rot[k];
+            }
+        }
+    }
+    /* standing still: the physics' velocity (+0x48) and spin (+0x54) -- tested: +0x48 followed the
+     * car's speed along its heading */
+    for (k = 0; k < 6; k++) MEMF(phys + 0x48u + 4u * k) = 0.0f;
     lvl = MEM32(0x00518B78u); handle = MEM16(hold + 8u);
     s_ghosts.tp_state = 1u;
     if (handle != 0xFFFFu && ghost_va_ok(lvl) && MEM32(lvl)) {

@@ -2019,6 +2019,15 @@
     function internalCar() {
       let m; try { m = mem(); } catch (_) { return ''; }
       const rd = va => (va >>> 0) >= 0x10000 && (va >>> 0) < 0x84000000 ? m.u32[(m.base + (va >>> 0)) >>> 2] >>> 0 : 0;
+      // first choice: the name of the model the car is drawn with (engine table v8 +5184 self_car)
+      try {
+        const p = Module._web_ghost_table && Module._web_ghost_table();
+        if (p && m.u32[p >>> 2] >= 8) {
+          const car = m.u32[(p + 5184) >>> 2] >>> 0, model = car ? rd(car + 0x18) : 0, np = model ? rd(model + 0xC) : 0;
+          let s = ''; if (np) for (let k = 0; k < 24; k++) { const c = m.u8[m.base + np + k]; if (!c) break; s += String.fromCharCode(c); }
+          if (/^vp_[a-z0-9_]{2,13}$/.test(s)) return s;
+        }
+      } catch (_) {}
       const setup = rd(0x507B20); if (!setup) return '';
       let slot = rd(setup + 0x3D4); if (slot > 7) slot = 0;
       const rec = rd(setup + 0x110 + slot * 0x2C + 0xC); if (!rec) return '';
