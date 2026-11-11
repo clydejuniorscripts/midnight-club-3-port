@@ -5,15 +5,16 @@
  *
  * The Race Editor's "Generate Random Race" -> Create Race -> Yes runs the random-race
  * generator sub_0011D590 (thiscall, ecx = the editor, [0x4D32FC]); the menu's action
- * sub_0016F640 is only `mov ecx,[0x4D32FC]; jmp sub_0011D590` (found with race_trace.inc.c:
- * on Yes, sub_0016F640 ran once, then six rand() users -- 000669A0, 0006C3F0, 00207850,
- * 0020B4E0, 00066700, 00065480 -- and nothing else that touches rand). The course comes from
- * the C runtime's rand(), whose state is the dword at 0x0047C390 (MSVC: x = x*214013+2531011).
- * Other game code draws from it every frame, so the page can't seed it from outside; this
- * wrapper seeds it at the generator's entry instead, when the page has armed a seed
- * (web_race_seed), so the same seed gives the same course on every machine. It records the
- * state at the generator's return (web_race_seed_result): two machines that generated the
- * same course from one seed end on the same value.
+ * sub_0016F640 is only `mov ecx,[0x4D32FC]; jmp sub_0011D590` (found with race_trace.inc.c).
+ * The generator has its own LCG (x*214013+2531011, not the C runtime's rand()): on entry it
+ * copies the frame counter [0x4FCF34] (one up per frame) into its state [0x47C394], then draws
+ * the checkpoint count and each checkpoint from it -- itself, or in sub_0011BC70 for race type 7
+ * -- into the course table at 0x478BC4 (byte +4: count; +6 + 6*i: checkpoint i, 6 bytes).
+ * So the course depends only on which frame Yes landed on. With a seed armed by the page
+ * (web_race_seed), this wrapper puts the seed in the frame counter for the call and puts the
+ * frame count back after (same thread: nothing else moves it meanwhile), so the same seed gives
+ * the same course on every machine. web_race_seed_result is a hash of the course table the
+ * call made: two machines that built the same course from one seed report the same value.
  *
  * Unarmed (the default, and every caller other than the page's race start), it only forwards. */
 #include <stdio.h>
@@ -35,22 +36,34 @@ EMSCRIPTEN_KEEPALIVE void web_race_seed(uint32_t seed)
     rs_armed = 1;
 }
 
-/* rand()'s state when the last seeded generation returned; 0 before any */
+/* the course hash of the last seeded generation; 0 before any */
 EMSCRIPTEN_KEEPALIVE uint32_t web_race_seed_result(void)
 {
     return rs_after;
 }
 
+static uint32_t rs_course_hash(void)
+{
+    uint32_t n = MEM8(0x478BC8), h = 0x811C9DC5u, a, end;
+    if (n > 64) n = 64;
+    end = 0x478BCA + 6 * n;
+    for (a = 0x478BC4; a < end; a++) { h ^= MEM8(a); h *= 0x01000193u; }
+    return h ? h : 1;
+}
+
 extern void sub_0011D590_gen(void);
 void sub_0011D590(void)
 {
+    uint32_t frames;
     if (!rs_armed) { sub_0011D590_gen(); return; }
     rs_armed = 0;
-    MEM32(0x47C390) = rs_seed;
+    frames = MEM32(0x4FCF34);
+    MEM32(0x4FCF34) = rs_seed;
     sub_0011D590_gen();
-    rs_after = MEM32(0x47C390);
+    MEM32(0x4FCF34) = frames;
+    rs_after = rs_course_hash();
     rs_runs++;
-    printf("[RACESEED] random race from seed %08X -> rand state %08X (run %u)\n",
-           (unsigned)rs_seed, (unsigned)rs_after, (unsigned)rs_runs);
+    printf("[RACESEED] random race from seed %08X: %u checkpoints, type %u, course hash %08X (run %u)\n",
+           (unsigned)rs_seed, (unsigned)MEM8(0x478BC8), (unsigned)MEM8(0x478BC5), (unsigned)rs_after, (unsigned)rs_runs);
 }
 /* <<< mc3-web-port: race seed */

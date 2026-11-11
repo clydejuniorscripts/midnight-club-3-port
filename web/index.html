@@ -1664,7 +1664,17 @@
              realCar(req, side, swap, slot) { const p = table(); if (!p) return null; const u = new Uint32Array(wasmMemory.buffer), f = new Float32Array(wasmMemory.buffer), i = p >>> 2;
                if (u[i] < 7) return 'engine without real cars';
                if (side) f[i + 293] = side; if (swap != null) u[i + 296] = swap; if (slot != null) u[i + 295] = slot; if (req) u[i + 289] = req;
-               return { state: u[i + 290].toString(16), veh: u[i + 291].toString(16), car: u[i + 292].toString(16) }; } };
+               return { state: u[i + 290].toString(16), veh: u[i + 291].toString(16), car: u[i + 292].toString(16) }; },
+             // teleport (table v8 +1508..+1532, tp_frame): put the local car at x y z facing the forward
+             // row hx hz (out of the back, as the game has it); runs in the next game frame with others
+             // near. teleportTo(id): just behind that player, facing as they do. teleport() reads the state.
+             teleport(x, y, z, hx, hz) { const p = table(); if (!p) return null; const u = new Uint32Array(wasmMemory.buffer), f = new Float32Array(wasmMemory.buffer), i = p >>> 2;
+               if (u[i] < 8) return 'engine without teleport';
+               if (x != null) { f[i + 378] = x; f[i + 379] = y; f[i + 380] = z; f[i + 381] = hx; f[i + 382] = hz; u[i + 383] = 0; u[i + 377] = 1; }
+               return { state: u[i + 383].toString(16), pending: u[i + 377] }; },
+             teleportTo(id) { const o = others.get(id >>> 0); if (!o) return 'no such player';
+               const hx = Math.cos(o.h), hz = Math.sin(o.h);                 // out of the back: 8 units behind them
+               return this.teleport(o.x + hx * 8, o.y + 1, o.z + hz * 8, hx, hz); } };
   })();
 
   // ── Menu text: reword the game's own on-screen text ──────────────────────
@@ -1994,6 +2004,151 @@
     // asked for isn't on it. With no ?CAR=, the car is just read: no presses at all.
     const matchCar = (list, w) => { w = w.toLowerCase(); const part = list.filter(n => n.toLowerCase().includes(w));
       return list.find(n => n.toLowerCase() === w) || (part.length === 1 ? part[0] : null); };
+    // ── Race lobbies: start a Race Editor random race (mc3menu.raceStart) ──
+    // At the lobby's countdown (social.js) every member's page drives its own game, from
+    // free-roam or the main menu: pause > Go to Menus > Yes (Arcade's setup screen) > B (main
+    // menu) > Race Editor > Yes (the editor, game mode 4) > Start (its menu) > Generate Random
+    // Race > Create Race > Yes > Start > Test Race > Race Now. With the engine's seed hook
+    // (race_seed.inc.c: web_race_seed) the random course comes from the lobby's race id, so
+    // every member gets the same course; without it each gets their own.
+    // Which screen is up is told by its labels: when a menu is built the game copies them into
+    // fresh label records, so the page marks a menu's label ("Create Race" -> "Create Race ")
+    // before a press and waits for the plain text to come back -- the menu was just (re)built.
+    // A press the game ignored (the first Start after the editor loads often is) is made again.
+    function markFresh(texts) {               // texts found plain (= freshly written), then marked
+      let w; try { w = view16(LABELS0, LABELS1); } catch (_) { return new Set(); }
+      const enc = texts.map(t => [t, Array.from(t, c => c.charCodeAt(0))]), found = new Set();
+      for (let j = 1, e = w.length - 80; j < e; j++) {
+        if (w[j - 1] >= 32 && w[j - 1] < 127) continue;   // a record starts after 0 or fill (0xCDCD: "Create Race")
+        for (const [t, f] of enc) {
+          if (w[j] !== f[0]) continue;
+          let k = 1; while (k < f.length && w[j + k] === f[k]) k++;
+          if (k !== f.length || w[j + k] !== 0) continue;
+          let z = 0; while (z < 8 && w[j + k + 1 + z] === 0) z++; if (z !== 8) continue;
+          w[j + k] = 32;                        // "text " (still zero padded): seen
+          found.add(t);
+        }
+      }
+      return found;
+    }
+    async function waitFor(fn, ms) { const t0 = vnow(); while (vnow() - t0 < ms) { if (fn()) return true; await sl(150); } return !!fn(); }
+    async function pressUntil(press, text, tries = 3, ms = 4000) {
+      for (let i = 0; i < tries; i++) {
+        markFresh([text]); await press();
+        if (await waitFor(() => markFresh([text]).has(text), ms)) return true;
+      }
+      return false;
+    }
+    function selVars() {                       // every menu cursor variable, {va, v}
+      let m, w; try { m = mem(); w = view32(LABELS0, VA1); } catch (_) { return []; }
+      const out = [];
+      for (let j = 0, e = w.length - 3; j < e; j++) {
+        if (w[j + 2] !== 3) continue;
+        const v = w[j]; if (!((v >= VA0 && v < VA1) || (v >= 0x10000 && v < 0x560000))) continue;
+        const va = (LABELS0 + j * 4) >>> 0;
+        if (isName(m, v, 'curSelection') || isName(m, v, 'currentselection')) out.push({ va, v: w[j + 1] });
+      }
+      return out;
+    }
+    const varAt = va => { try { return mem().u32[(mem().base + va + 4) >>> 2]; } catch (_) { return -1; } };
+    async function findMenuCursor() {          // the cursor of the menu on screen: the one a press of down moves
+      for (let i = 0; i < 3; i++) {            // (a press the game ignored moves nothing: again)
+        const a = selVars(); await mc3h.down(); await sl(700);
+        const b = selVars(), moved = b.find(x => { const y = a.find(z => z.va === x.va); return y && y.v !== x.v; });
+        if (moved) return moved.va;
+      }
+      return 0;
+    }
+    async function chooseYes() {               // a Yes/No question (it starts on No, 1): up to Yes, then A
+      await sl(500);                           // (the question's first frames ignore the pad)
+      for (let i = 0; i < 3; i++) {            // an up the game ignored leaves the cursor on No: again
+        const a = selVars(); await mc3h.up(); await sl(600);
+        if (selVars().some(x => { const y = a.find(z => z.va === x.va); return y && y.v === 1 && x.v === 0; })) break;
+      }
+      await sl(300); await mc3h.A();
+    }
+    async function editorMenu(text) {          // Start opens the Race Editor's menu: its cursor once it's up
+      for (let i = 0; i < 4; i++) {            // (a fresh label alone can be the menu built at load, not shown)
+        if (!await pressUntil(() => mc3h.Start(), text, 2, 3500)) continue;
+        const c = await findMenuCursor(); if (c) return c;
+      }
+      return 0;
+    }
+    async function goRow(va, row) {
+      for (let i = 0; i < 14 && varAt(va) !== row; i++) { await (varAt(va) < row ? mc3h.down() : mc3h.up()); await sl(450); }
+      return varAt(va) === row;
+    }
+    const raceSeed = s => { let h = 0x811C9DC5; for (const c of String(s)) { h ^= c.charCodeAt(0); h = Math.imul(h, 0x01000193) >>> 0; } return h || 1; };
+    async function raceStart(o) {
+      o = o || {};
+      if (st.busy) throw new Error('The game is busy with another menu drive');
+      if (!running) throw new Error('The game is not running');
+      st.busy = true;
+      const t0 = vnow(), at = () => Math.round((vnow() - t0) / 100) / 10 + ' s';
+      const fail = why => { log('[RACE] start failed: ' + why + ' (' + at() + ')'); throw new Error('Could not start the race: ' + why); };
+      const seed = o.seed != null ? (o.seed >>> 0) : raceSeed(o.race || o.room || Date.now());
+      log('[RACE] starting a Race Editor random race (race ' + (o.race || '-') + ', seed ' + seed.toString(16) + ')');
+      try {
+        // 1. to the main menu
+        if (mc3h.mode() === 0) {
+          if (!await pressUntil(() => mc3h.Start(), 'Go to Menus')) fail('the pause menu did not open');
+          const c = await findMenuCursor(); if (!c || !await goRow(c, 5)) fail('could not reach "Go to Menus"');
+          if (!await pressUntil(() => mc3h.A(), 'Yes')) fail('no "leave?" question');
+          await chooseYes();
+          if (!await waitFor(() => mc3h.mode() === 3 && !!carRow(), 25000)) fail('did not get back to the menus');
+        }
+        if (mc3h.mode() === 3 && !st.mainActive) {      // Arcade's setup screen (or another submenu): back
+          for (let i = 0; i < 3 && !st.mainActive; i++) { const b = st.mainBuilt; await mc3h.B(); await waitFor(() => { scan(LABELS0, LABELS1); return st.mainBuilt > b; }, 8000); }
+        }
+        if (mc3h.mode() !== 3 || !st.mainActive) fail('not on the main menu');
+        log('[RACE] main menu (' + at() + ')');
+        // 2. the Race Editor
+        for (let i = 0; i < 12 && cursor() !== 3; i++) { const c = cursor(); if (c < 0) { await sl(400); continue; } await (c < 3 ? mc3h.down() : mc3h.up()); await sl(400); }
+        if (cursor() !== 3) fail('could not reach "Race Editor"');
+        st.mainActive = false;
+        if (!await pressUntil(() => mc3h.A(), 'Yes')) fail('the Race Editor did not ask to start');
+        await chooseYes();
+        if (!await waitFor(() => mc3h.mode() === 4, 40000)) fail('the Race Editor did not open');
+        await sl(2500);
+        log('[RACE] Race Editor (' + at() + ')');
+        // 3. a random race, from the seed
+        let c = await editorMenu('Generate Random Race'); if (!c) fail('the Race Editor menu did not open');
+        if (!await goRow(c, 6)) fail('could not reach "Generate Random Race"');
+        if (!await pressUntil(() => mc3h.A(), 'Create Race')) fail('no random race menu');
+        // The editor's course table (0x478BC4; byte +4 = checkpoint count): emptied here, so a
+        // count again means the random race was made -- an answer that landed on No leaves it
+        // empty and the Random Race menu up (Create Race still selected): ask again.
+        const seeded = typeof Module._web_race_seed === 'function';
+        const count = () => { try { return new Uint8Array(wasmMemory.buffer, (Module._web_mem_base() >>> 0) + 0x478BC8, 1)[0]; } catch (_) { return -1; } };
+        let made = false;
+        for (let k = 0; k < 3 && !made; k++) {
+          if (!await pressUntil(() => mc3h.A(), 'Yes')) fail('no "create a random race?" question');
+          await sl(400);
+          try { new Uint8Array(wasmMemory.buffer, (Module._web_mem_base() >>> 0) + 0x478BC8, 1)[0] = 0; } catch (_) {}
+          if (seeded) Module._web_race_seed(seed);
+          await chooseYes();
+          made = await waitFor(() => count() > 0, 6000);
+          if (!made) log('[RACE] the random race was not made (No?): again');
+        }
+        if (!made) fail('the random race was not made');
+        await sl(1500);
+        const result = seeded ? (Module._web_race_seed_result() >>> 0) : 0;
+        log('[RACE] random race created' + (seeded ? ' from seed ' + seed.toString(16) + ', course hash ' + result.toString(16) : ' (no seed hook in this engine: a course of its own)') + ' (' + at() + ')');
+        // 4. Test Race > Race Now
+        c = await editorMenu('Test Race'); if (!c) fail('the Race Editor menu did not open again');
+        if (!await goRow(c, 7)) fail('could not reach "Test Race" (is the course empty?)');
+        if (!await pressUntil(() => mc3h.A(), 'Race Now')) fail('no vehicle screen');
+        // (its cursor is no movie variable; A on the car row does nothing, up stays there): down, A, until the race loads
+        let go = false;
+        for (let i = 0; i < 5 && !go; i++) { await sl(600); await mc3h.down(); await sl(700); await mc3h.A(); go = await waitFor(() => mc3h.mode() !== 4, 6000); }
+        if (!go) fail('"Race Now" did not start the race');
+        await sl(2000);
+        log('[RACE] race started (' + at() + ')');
+        st.race = { seed, result, seeded, at: Date.now() };
+        return { mode: 'local', seed, sameCourse: seeded, check: result };
+      } finally { st.busy = false; }
+    }
+
     // ── F9 also writes the menu labels on screen into the log ([LABELS] lines) ──
     // The F9 problem report (above: the last 400 log lines to the host) then carries what the
     // game's menus say -- used to read the race results screen (mcMenuResults) once, for
@@ -2002,7 +2157,7 @@
       let w; try { w = view16(LABELS0, LABELS1); } catch (_) { return 0; }
       const out = [];
       for (let j = 1, e = w.length - 80; j < e && out.length < 300; j++) {
-        if (w[j - 1] || w[j] < 32 || w[j] > 126) continue;
+        if ((w[j - 1] >= 32 && w[j - 1] < 127) || w[j] < 32 || w[j] > 126) continue;
         let s = '', k = 0; while (k < 64 && w[j + k] >= 32 && w[j + k] < 127) { s += String.fromCharCode(w[j + k]); k++; }
         let z = 0; while (z < 8 && w[j + k + 1 + z] === 0) z++;
         if (k >= 2 && w[j + k] === 0 && z === 8) out.push((LABELS0 + j * 2).toString(16) + ' ' + s);
@@ -2344,7 +2499,8 @@
                             : (tick % 24 === 2 ? scan(VA0, VA1) : scan(LABELS0, LABELS1));
       if (entered) startOnline();
     }, 125);
-    return { st, scan, startOnline, goOnline, claim, cursor, left, join, joinShow, joinHide, carRow, pickCar, movieVar, labelDump,
+    return { st, scan, startOnline, goOnline, claim, cursor, left, join, joinShow, joinHide, carRow, pickCar, movieVar, labelDump, markFresh,
+             raceStart,     // sameCourse: true only on an engine with the seed hook (race_seed.inc.c); else each player's own course
              get cars() { return st.cars || []; },     // the cars Arcade offered (names, in menu order)
              raceOptions };                          // {modes, cities, tracks, measured}: what this player's Arcade offers
   })();
