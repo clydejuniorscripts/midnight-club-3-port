@@ -214,6 +214,34 @@ async def main():
         r = await sess.get(f"{H}/cloud/{L}"); b = await r.read()
         info = await (await sess.get(f"{H}/cloud/{L}/info")).json()
         check(b == b"MC3C" + bytes([6]) * 64 and info["versions"] == 5, f"newest blob back, 5 versions kept: {info}")
+
+        # 8. friends
+        g, h = P("Gina"), P("Hank")
+        await g.open(sess, base); await h.open(sess, base, room="other", lan=False); await asyncio.sleep(0.15)
+        await g.say(t="claim"); await asyncio.sleep(0.05)
+        await h.say(t="friend", op="add", name="gina"); await asyncio.sleep(0.15)
+        fl = g.got(t="friends")[-1]
+        check(fl["in"] and fl["in"][0]["pid"] == h.pid, "request by (claimed) name reaches across rooms")
+        await h.say(t="pm", to=g.pid, text="hi gina"); await asyncio.sleep(0.1)
+        check(not g.got(t="pm"), "no private messages before accepting")
+        await g.say(t="friend", op="accept", pid=h.pid); await asyncio.sleep(0.15)
+        check(g.got(t="friends")[-1]["list"] and h.got(t="friends")[-1]["list"][0]["pid"] == g.pid, "accept: both lists")
+        hf = h.got(t="friends")[-1]["list"][0]
+        check(hf["online"] and hf["room"] == "mc3" and hf["gid"] == g.gid, f"friend shows online, room and ghost id: {hf}")
+        await h.say(t="pm", to=g.pid, text="hi gina"); await asyncio.sleep(0.1)
+        check(g.got(t="pm") and g.got(t="pm")[-1]["text"] == "hi gina" and h.got(t="pm"), "private message to a friend (and an echo)")
+        await g.lan.send_bytes(ghst(g.gid, 321.0, -55.0)); await asyncio.sleep(0.1)
+        await h.say(t="where", pid=g.pid); await asyncio.sleep(0.1)
+        w = h.got(t="where")[-1]
+        check(w["room"] == "mc3" and abs(w["x"] - 321) < 0.01 and w["roam"], f"where is my friend: {w}")
+        await g.soc.close(); await asyncio.sleep(0.2)
+        check(not h.got(t="friends")[-1]["list"][0]["online"], "friend going offline is seen")
+        await h.say(t="pm", to=g.pid, text="while you were out"); await asyncio.sleep(0.1)
+        g2 = P("Gina"); g2.pid, g2.key = g.pid, g.key
+        await g2.open(sess, base, lan=False); await asyncio.sleep(0.15)
+        check(any(m.get("old") and m["text"] == "while you were out" for m in g2.got(t="pm")), "offline message delivered on return")
+        await h.say(t="friend", op="remove", pid=g.pid); await asyncio.sleep(0.1)
+        check(not g2.got(t="friends")[-1]["list"], "remove")
     await srv.close()
     print("SUMMARY", "OK" if not fails else f"{fails} FAILED")
 

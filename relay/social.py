@@ -63,6 +63,11 @@ class DB:
             CREATE TABLE IF NOT EXISTS bans (n INTEGER PRIMARY KEY AUTOINCREMENT, pid TEXT, ip TEXT,
                 reason TEXT DEFAULT '', until REAL, t REAL, lifted REAL);
             CREATE TABLE IF NOT EXISTS mutes (pid TEXT PRIMARY KEY, until REAL, reason TEXT DEFAULT '', t REAL);
+            CREATE TABLE IF NOT EXISTS friends (a TEXT, b TEXT, t REAL, PRIMARY KEY (a, b));
+            CREATE TABLE IF NOT EXISTS freqs (frm TEXT, too TEXT, t REAL, PRIMARY KEY (frm, too));
+            CREATE TABLE IF NOT EXISTS pms (id INTEGER PRIMARY KEY AUTOINCREMENT, frm TEXT, too TEXT,
+                text TEXT, t REAL, delivered INTEGER DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS pms_to ON pms (too, delivered);
         """)
         cols = {r[1] for r in self.c.execute("PRAGMA table_info(players)")}
         if "ip" not in cols:
@@ -441,6 +446,14 @@ async def ws_social(request):
                 if c.name_note:
                     await send(ws, {"t": "name", "name": c.name, "note": c.name_note})
                 await send(ws, me_msg(c.pid))
+                await send(ws, friends_msg(c.pid))
+                for r in db.q("SELECT p.*, pl.name AS fname, pl.cc AS fcc FROM pms p LEFT JOIN players pl ON pl.pid=p.frm "
+                              "WHERE p.too=? AND p.delivered=0 ORDER BY p.id LIMIT 50", c.pid):
+                    await send(ws, {"t": "pm", "from": {"pid": r["frm"], "name": r["fname"] or "Player", "cc": r["fcc"] or ""},
+                                    "text": r["text"], "ts": int(r["t"] * 1000), "old": True})
+                db.x("UPDATE pms SET delivered=1 WHERE too=? AND delivered=0", c.pid)
+                if not was:
+                    notify_friends(c.pid)
                 await send(ws, {"t": "roster", "room": room, "players": [card(o) for o in in_room(room)]})
                 fan([o for o in in_room(room) if o is not c], {"t": "upd" if was else "join", "p": card(c)})
                 continue
@@ -454,6 +467,14 @@ async def ws_social(request):
                     await send(ws, {"t": "sys" if ok else "err", "text": text, "e": None if ok else text})
             elif t == "me":
                 await send(ws, me_msg(c.pid))
+            elif t == "friend":
+                ok, text = friend_op(c, str(m.get("op") or ""), m)
+                if text:
+                    await send(ws, {"t": "sys" if ok else "err", "text": text, "e": None if ok else text})
+            elif t == "pm":
+                pm(c, m)
+            elif t == "where":
+                await send(ws, where(c, str(m.get("pid") or "")))
             elif t == "claim":
                 ok, text = claim_op(c, bool(m.get("on", True)))
                 await send(ws, {"t": "sys" if ok else "err", "text": text, "e": None if ok else text})
@@ -469,10 +490,161 @@ async def ws_social(request):
         clients.pop(ws, None)
         if c.pid:
             fan(in_room(room), {"t": "part", "pid": c.pid, "gid": c.gid})
+            if not by_pid(c.pid):
+                notify_friends(c.pid)
             cr, _ = crew_of(c.pid)
             if cr:                                   # crew mates see who is online
                 refresh_people([o.pid for o in crew_clients(cr["id"])])
     return ws
+
+
+# --- friends: requests, list, private messages, where a friend is --------------------------
+
+FRIENDS_MAX = 250
+PM_KEEP = 100             # stored messages per pair (for friends who are offline)
+
+
+def friend_pids(pid):
+    return [r["b"] for r in db.q("SELECT b FROM friends WHERE a=?", pid)]
+
+
+def friends_msg(pid):
+    by = {}
+    for c in clients.values():
+        if c.pid and c.pid not in by:
+            by[c.pid] = c
+    out = []
+    for r in db.q("SELECT f.b, p.name, p.cc, p.seen FROM friends f LEFT JOIN players p ON p.pid=f.b WHERE f.a=? ORDER BY lower(p.name)", pid):
+        c = by.get(r["b"])
+        cl = db.one("SELECT name FROM names WHERE pid=?", r["b"])
+        out.append({"pid": r["b"], "name": c.name if c else (cl["name"] if cl else r["name"] or "Player"), "cc": c.cc if c else r["cc"] or "",
+                    "crew": tag_of(r["b"]), "online": bool(c), "room": c.room if c else None, "gid": c.gid if c else 0,
+                    "seen": r["seen"]})
+    inc = [{"pid": r["frm"], "name": r["name"] or "Player", "cc": r["cc"] or ""} for r in
+           db.q("SELECT q.frm, p.name, p.cc FROM freqs q LEFT JOIN players p ON p.pid=q.frm WHERE q.too=? ORDER BY q.t DESC LIMIT 50", pid)]
+    outg = [{"pid": r["too"], "name": r["name"] or "Player"} for r in
+            db.q("SELECT q.too, p.name FROM freqs q LEFT JOIN players p ON p.pid=q.too WHERE q.frm=? ORDER BY q.t DESC LIMIT 50", pid)]
+    return {"t": "friends", "list": out, "in": inc, "out": outg, "max": FRIENDS_MAX}
+
+
+def refresh_friends(*pids):
+    for pid in set(pids):
+        if pid:
+            fan(by_pid(pid), friends_msg(pid))
+
+
+def notify_friends(pid):
+    """a player came online or went offline (or moved room): their friends' lists change"""
+    refresh_friends(*[f for f in friend_pids(pid) if by_pid(f)])
+
+
+def find_player(name):
+    """a player id for a name: the one who claimed it, else the one online player using it"""
+    n = _clean(name, 10)
+    if not n:
+        return None, "Type a name."
+    r = db.one("SELECT pid FROM names WHERE namekey=?", n.lower())
+    if r:
+        return r["pid"], None
+    on = {c.pid for c in clients.values() if c.pid and c.name.lower() == n.lower()}
+    if len(on) == 1:
+        return on.pop(), None
+    if len(on) > 1:
+        return None, "More than one player online is called %s: ask them to claim their name, or add them from the room list." % n
+    return None, "No one called %s is online, and nobody has claimed that name." % n
+
+
+def friend_op(c, op, a):
+    me = c.pid
+    if op == "add":
+        to = str(a.get("pid") or "") or None
+        if not to:
+            to, err = find_player(str(a.get("name") or ""))
+            if err:
+                return False, err
+        if to == me:
+            return False, "That's you."
+        if not db.one("SELECT 1 FROM players WHERE pid=?", to):
+            return False, "No such player."
+        if db.one("SELECT 1 FROM friends WHERE a=? AND b=?", me, to):
+            return False, "Already friends."
+        if db.one("SELECT COUNT(*) n FROM friends WHERE a=?", me)["n"] >= FRIENDS_MAX:
+            return False, "Your friends list is full (%d)." % FRIENDS_MAX
+        nm = (db.one("SELECT name FROM players WHERE pid=?", to) or {"name": "Player"})["name"]
+        if db.one("SELECT 1 FROM freqs WHERE frm=? AND too=?", to, me):     # they asked first: friends now
+            return friend_op(c, "accept", {"pid": to})
+        if db.one("SELECT COUNT(*) n FROM freqs WHERE frm=?", me)["n"] >= 100:
+            return False, "Too many requests waiting; wait for answers first."
+        db.x("INSERT OR REPLACE INTO freqs (frm, too, t) VALUES (?,?,?)", me, to, time.time())
+        refresh_friends(me, to)
+        fan(by_pid(to), {"t": "sys", "text": "%s wants to be friends: answer in the M panel." % c.name})
+        return True, "Friend request sent to %s." % nm
+    to = str(a.get("pid") or "")
+    if op == "accept":
+        if not db.one("SELECT 1 FROM freqs WHERE frm=? AND too=?", to, me):
+            return False, "No request from that player."
+        for x, y in ((me, to), (to, me)):
+            if db.one("SELECT COUNT(*) n FROM friends WHERE a=?", x)["n"] >= FRIENDS_MAX:
+                return False, "A friends list is full."
+        db.x("DELETE FROM freqs WHERE (frm=? AND too=?) OR (frm=? AND too=?)", to, me, me, to)
+        now = time.time()
+        db.x("INSERT OR IGNORE INTO friends (a, b, t) VALUES (?,?,?)", me, to, now)
+        db.x("INSERT OR IGNORE INTO friends (a, b, t) VALUES (?,?,?)", to, me, now)
+        refresh_friends(me, to)
+        fan(by_pid(to), {"t": "sys", "text": "%s accepted: you are friends now." % c.name})
+        return True, "You are friends now."
+    if op in ("decline", "cancel"):
+        db.x("DELETE FROM freqs WHERE (frm=? AND too=?) OR (frm=? AND too=?)", to, me, me, to)
+        refresh_friends(me, to)
+        return True, ""
+    if op == "remove":
+        db.x("DELETE FROM friends WHERE (a=? AND b=?) OR (a=? AND b=?)", me, to, to, me)
+        refresh_friends(me, to)
+        return True, "Removed from your friends."
+    if op == "list":
+        fan([c], friends_msg(me))
+        return True, ""
+    return False, "Unknown friends operation."
+
+
+def pm(c, m):
+    to = str(m.get("to") or ""); text = _text(m.get("text"))
+    if not text:
+        return
+    if not db.one("SELECT 1 FROM friends WHERE a=? AND b=?", c.pid, to):
+        fan([c], {"t": "sys", "text": "Private messages go to friends only."}); return
+    mu = mute_of(c.pid)
+    if mu:
+        fan([c], {"t": "sys", "text": "You are muted%s." % until_text(mu["until"])}); return
+    now = time.monotonic()
+    c.chat_t = [t for t in c.chat_t if now - t < CHAT_WINDOW]
+    if len(c.chat_t) >= CHAT_BURST:
+        fan([c], {"t": "sys", "text": "Slow down: %d messages per %d seconds." % (CHAT_BURST, CHAT_WINDOW)}); return
+    c.chat_t.append(now)
+    msg = {"t": "pm", "from": {"pid": c.pid, "name": c.name, "cc": c.cc, "crew": tag_of(c.pid)}, "to": to,
+           "text": text, "ts": int(time.time() * 1000)}
+    targets = by_pid(to)
+    db.x("INSERT INTO pms (frm, too, text, t, delivered) VALUES (?,?,?,?,?)", c.pid, to, text, time.time(), 1 if targets else 0)
+    db.x("DELETE FROM pms WHERE id IN (SELECT id FROM pms WHERE (frm=? AND too=?) OR (frm=? AND too=?) ORDER BY id DESC LIMIT -1 OFFSET ?)",
+         c.pid, to, to, c.pid, PM_KEEP)
+    fan(targets + [o for o in by_pid(c.pid)], msg)
+    if not targets:
+        fan([c], {"t": "sys", "text": "Offline: they will get it when they next play."})
+
+
+def where(c, pid):
+    if not db.one("SELECT 1 FROM friends WHERE a=? AND b=?", c.pid, pid):
+        return {"t": "where", "pid": pid, "error": "not a friend"}
+    best = None
+    for o in by_pid(pid):
+        p = _where(o)
+        if p or not best:
+            best = (o, p)
+    if not best:
+        return {"t": "where", "pid": pid, "error": "offline"}
+    o, p = best
+    return {"t": "where", "pid": pid, "room": o.room, "gid": o.gid, "x": p[0] if p else None, "z": p[1] if p else None,
+            "roam": bool(p)}
 
 
 # --- claimed names, bans, mutes ---------------------------------------------------------------

@@ -145,6 +145,9 @@
         case 'crews': crews = m.list || []; renderPanel(); break;
         case 'rtc': if (S.voice) S.voice.signal(m.from, m.d); break;
         case 'talk': if (S.voice) S.voice.talk(m.from, m.ch, m.on); break;
+        case 'friends': onFriends(m); break;
+        case 'pm': onPm(m); break;
+        case 'where': onWhere(m); break;
       }
     }
     // ?CREW= from the site: join that crew if this player isn't in one (it must be open)
@@ -152,9 +155,11 @@
     function crewOp(op, a) { return say(Object.assign({ t: 'crew', op }, a || {})); }
 
     // ── Chat ──────────────────────────────────────────────────────────────────────────
-    const CH = { room: { label: 'ALL', color: '#e8eef7' }, crew: { label: 'CREW', color: '#ffb300' }, near: { label: 'NEAR', color: '#7dffa0' } };
-    const CHS = ['room', 'crew', 'near'];
-    let chatCh = CHS.includes(lsGet('mc3.chatch')) ? lsGet('mc3.chatch') : 'room';
+    const CH = { room: { label: 'ALL', color: '#e8eef7' }, crew: { label: 'CREW', color: '#ffb300' }, near: { label: 'NEAR', color: '#7dffa0' },
+                 pm: { label: 'PM', color: '#ff8ad8' } };
+    const CHS = ['room', 'crew', 'near', 'pm'];     // 'pm': to pmTo (a friend), only while there is one
+    let pmTo = null;                                  // { pid, name }
+    let chatCh = ['room', 'crew', 'near'].includes(lsGet('mc3.chatch')) ? lsGet('mc3.chatch') : 'room';
     const css = document.createElement('style');
     css.textContent =
       '#mc3chat{position:fixed;left:16px;bottom:24%;width:min(480px,calc(100vw - 32px));z-index:45;pointer-events:none;font:600 14px/1.35 Verdana,Geneva,sans-serif;color:#fff}' +
@@ -170,6 +175,7 @@
       '#mc3talk span{background:rgba(6,10,16,.78);border:1px solid rgba(125,255,160,.55);border-radius:99px;padding:3px 10px;text-shadow:0 1px 2px #000}' +
       '#mc3talk span.me{border-color:#ff9d1c}' +
       '#mc3social{position:absolute;right:18px;top:18px;width:330px;max-width:calc(100vw - 36px);max-height:calc(100vh - 36px);overflow:auto;background:rgba(8,12,18,.94);border:1px solid rgba(255,157,28,.5);border-radius:12px;padding:12px 14px;color:#dfe6ee;font:12px/1.45 Verdana,Geneva,sans-serif;box-sizing:border-box;text-align:left}' +
+      '#mc3social.min{width:auto;padding:6px;background:transparent;border:0}' +
       '#mc3social h3{margin:0 0 8px;font:700 12px Verdana;letter-spacing:3px;color:#ffcf7a}' +
       '#mc3social h3+h3,#mc3social .sec{margin-top:14px}' +
       '#mc3social button{background:#2a2015;color:#ffcf7a;border:1px solid rgba(255,157,28,.6);border-radius:6px;padding:4px 9px;font:600 11px Verdana;cursor:pointer}' +
@@ -190,7 +196,7 @@
     document.body.appendChild(box);
     const linesEl = box.querySelector('.lines'), input = box.querySelector('input'), chEl = box.querySelector('.bar .ch');
     const talkEl = document.createElement('div'); talkEl.id = 'mc3talk'; document.body.appendChild(talkEl);
-    function showCh() { const c = CH[chatCh]; chEl.textContent = c.label; chEl.style.color = c.color; }
+    function showCh() { const c = CH[chatCh]; chEl.textContent = chatCh === 'pm' && pmTo ? 'TO ' + pmTo.name.toUpperCase() : c.label; chEl.style.color = c.color; }
     showCh();
     let chatOpen = false;
     function addLine(html, color) {
@@ -208,7 +214,7 @@
       for (const d of linesEl.children) d.style.opacity = chatOpen || now - d._t < 10000 ? '1' : '0'; }, 500);
     function openChat(ch) {
       if (banned) return;
-      if (ch && CH[ch]) { chatCh = ch; showCh(); }
+      if (ch && CH[ch] && (ch !== 'pm' || pmTo)) { chatCh = ch; showCh(); }
       chatOpen = true; box.classList.add('open');
       // the keys held now (W, A ...) would stay held while the player types: let them go
       try { dispatchEvent(new Event('blur')); } catch (_) {}
@@ -217,7 +223,9 @@
     function closeChat() { chatOpen = false; box.classList.remove('open'); input.value = ''; input.blur(); }
     function sendChat(text, ch) {
       text = String(text || '').trim().slice(0, 160); if (!text) return false;
-      if (!say({ t: 'chat', ch: ch || chatCh, text })) { sysLine('Not connected to the chat server.', true); return false; }
+      ch = ch || chatCh;
+      const ok = ch === 'pm' ? (pmTo && say({ t: 'pm', to: pmTo.pid, text })) : say({ t: 'chat', ch, text });
+      if (!ok) { sysLine(ch === 'pm' && !pmTo ? 'No friend to message: use Msg in the M panel.' : 'Not connected to the chat server.', true); return false; }
       return true;
     }
     const inRoam = () => { try { return window.mc3h && mc3h.mode() === 0 && !!(ghost.engine && ghost.engine.live); } catch (_) { return false; } };
@@ -230,7 +238,8 @@
       if (document.activeElement === input) {
         if (e.code === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); e.stopImmediatePropagation(); sendChat(input.value); closeChat(); }
         else if (e.code === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeChat(); }
-        else if (e.code === 'Tab') { e.preventDefault(); e.stopImmediatePropagation(); chatCh = CHS[(CHS.indexOf(chatCh) + (e.shiftKey ? 2 : 1)) % 3]; lsSet('mc3.chatch', chatCh); showCh(); }
+        else if (e.code === 'Tab') { e.preventDefault(); e.stopImmediatePropagation(); const chs = pmTo ? CHS : CHS.slice(0, 3);
+          chatCh = chs[(chs.indexOf(chatCh) + (e.shiftKey ? chs.length - 1 : 1)) % chs.length]; if (chatCh !== 'pm') lsSet('mc3.chatch', chatCh); showCh(); }
         else e.stopImmediatePropagation();          // typing: for the box only
         return;
       }
@@ -253,7 +262,7 @@
     // the old free-text crew field shows the crew's tag now; the crew is managed here
     const crewIn = host && host.querySelector('input[placeholder="Crew name"]');
     if (crewIn) { crewIn.readOnly = true; crewIn.title = "Your crew's tag (manage your crew in the CREW panel)"; crewIn.placeholder = 'No crew'; crewIn.style.opacity = '.75'; }
-    let note = '', noteErr = false, noteT = 0;
+    let note = '', noteErr = false, noteT = 0, panelMin = lsGet('mc3.panelmin') === '1';
     function panelNote(t, bad) { note = t; noteErr = bad; noteT = performance.now(); renderPanel(); }
     let lastCrewsAsk = 0;
     if (host) new MutationObserver(() => { if (mapOpen()) { if (performance.now() - lastCrewsAsk > 5000) { lastCrewsAsk = performance.now(); say({ t: 'crews' }); } renderPanel(); } })
@@ -264,7 +273,11 @@
       const fa = document.activeElement;                       // never under the player's typing
       if (panel.contains(fa) && /^(INPUT|SELECT)$/.test(fa.tagName) && fa.type !== 'checkbox') return;
       const V = S.voice, c = me && me.crew, lead = c && c.leader === pid;
-      let h = '<h3>NAME</h3>';
+      // folded: a small tab, so the whole map shows
+      if (panelMin) { panel.classList.add('min'); panel.innerHTML = '<button data-op="punfold" title="Open the social panel">◂ SOCIAL' +
+        ((friends.in || []).length + (me && me.invites ? me.invites.length : 0) ? ' •' : '') + '</button>'; return; }
+      panel.classList.remove('min');
+      let h = '<button data-op="pfold" title="Fold the panel away" style="float:right;padding:1px 7px">▸</button><h3>NAME</h3>';
       const gname = ghost.me.name;
       if (me && me.claimed && me.claimed === gname) h += '<div class="row"><b>' + esc(gname) + '</b><span style="color:#7dffa0">✓ claimed: only you can use it</span><button data-op="unclaim">Let go</button></div>';
       else if (nameNote) h += '<div class="note err">' + esc(nameNote) + '</div>';
@@ -307,6 +320,7 @@
       if (V && V.on) h += '<div class="row"><span class="dim">mic</span><span class="meter"><i id="sxMeter"></i></span></div>';
       if (V && V.err) h += '<div class="note err">' + esc(V.err) + '</div>';
       h += '<div class="dim" style="margin-top:6px">' + (TURN.length ? 'TURN relay set.' : 'No TURN relay set: on some networks voice will not connect.') + '</div>';
+      h += friendsHtml();
       h += cloudHtml();
       h += '<h3 class="sec">CHAT</h3><div class="dim">T (or Enter while driving) to chat. Tab: everyone / crew / nearby.</div>';
       h += '<div class="dim" style="margin-top:6px">' + (roster.size + 1) + ' in room "' + esc(room || '') + '"</div>';
@@ -316,7 +330,8 @@
     panel.addEventListener('click', e => {
       const b = e.target.closest('button'); if (!b) return;
       const op = b.dataset.op;
-      if (cloudClick(op)) return;
+      if (op === 'pfold' || op === 'punfold') { panelMin = op === 'pfold'; lsSet('mc3.panelmin', panelMin ? '1' : ''); renderPanel(); return; }
+      if (cloudClick(op) || friendClick(op, b)) return;
       if (op === 'claim' || op === 'unclaim') say({ t: 'claim', on: op === 'claim' });
       else if (op === 'create') { const t = (panel.querySelector('#sxTag').value || '').trim(); crewOp('create', { tag: t, open: !panel.querySelector('#sxInv').checked }); }
       else if (op === 'join' || op === 'decline') crewOp(op, { tag: b.dataset.tag });
@@ -499,6 +514,133 @@
       for (const [id, ch] of V.speaking) { const r = roster.get(id); const p = V.peers.get(id);
         if (r && p && p.audio.volume > 0.02) h += '<span>🔊 ' + esc((r.crew ? '[' + r.crew + '] ' : '') + r.name) + ' <small style="color:#9aa6b3">' + CHN[ch] + '</small></span>'; }
       if (talkEl._h !== h) { talkEl._h = h; talkEl.innerHTML = h; }
+    }
+
+    // ── Friends: list, requests, private messages, join, colours ─────────────────────────
+    // relay/social.py keeps the list (up to 250), requests and messages for offline friends.
+    // Each friend has a colour of their own (from their player id): their arrow and name on the
+    // M map here, and -- through mc3social.ghostStyle(gid), read by the page's map, minimap and
+    // name tags -- wherever they are drawn.
+    let friends = { list: [], in: [], out: [] }, fAdd = '', guide = null, lastPm = null;
+    const FCOL = ['#4fc3ff', '#ff5ec4', '#7dff6a', '#b48cff', '#ff8a3d', '#3dffe0', '#ffef5a', '#ff5a5a'];
+    const fcol = id => { let h = 0; for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return FCOL[h % FCOL.length]; };
+    const friendByGid = new Map();
+    function onFriends(m) {
+      friends = m; friendByGid.clear();
+      for (const f of m.list) { f.color = fcol(f.pid); if (f.online && f.gid && f.room === room) friendByGid.set(f.gid >>> 0, f); }
+      renderPanel();
+    }
+    function onPm(m) {
+      const mine = m.from.pid === pid, other = mine ? friends.list.find(f => f.pid === m.to) : m.from;
+      if (!mine) { lastPm = { pid: m.from.pid, name: m.from.name }; if (!pmTo) pmTo = lastPm; }
+      addLine('<span class="ch" style="color:' + CH.pm.color + '">' + (mine ? 'TO ' + esc(other ? other.name : '?') : 'PM') + '</span>' +
+              (mine ? '' : who(m.from) + ': ') + '<span style="font-weight:400">' + esc(m.text) + '</span>' +
+              (m.old ? ' <span style="font-size:10px;color:#9aa6b3">(' + esc(new Date(m.ts).toLocaleString()) + ')</span>' : ''), CH.pm.color);
+    }
+    // style for a ghost: friends in their colour, crew mates in crew orange; null for others
+    S.ghostStyle = g => {
+      const f = friendByGid.get(g >>> 0); if (f) return { friend: true, crew: false, color: f.color, name: f.name };
+      const tag = me && me.crew ? me.crew.tag : '';
+      if (tag) for (const r of roster.values()) if ((r.gid >>> 0) === (g >>> 0) && r.crew === tag) return { friend: false, crew: true, color: '#ffb300', name: r.name };
+      return null;
+    };
+    S.friends = () => friends;
+    function msgTo(f) { pmTo = { pid: f.pid, name: f.name }; if (mapOpen()) window.mc3ghost.toggleMap(false); openChat('pm'); }
+    // Join: into the friend's room, then a guide to where they are (and a jump there if the page
+    // can move the car: mc3ghost.teleport, when the engine side has one)
+    function joinFriend(f) { say({ t: 'where', pid: f.pid }); }
+    function onWhere(m) {
+      const f = friends.list.find(x => x.pid === m.pid); const nm = f ? f.name : 'Your friend';
+      if (m.error) { panelNote(nm + (m.error === 'offline' ? ' is offline.' : ': ' + m.error), true); return; }
+      if (m.room !== (net.room || 'mc3')) { net.join(m.room); sysLine('Joining ' + nm + "'s room \"" + m.room + '\"…'); }
+      if (!m.roam) { panelNote(nm + ' is online but not driving in free-roam right now.', false); return; }
+      guide = { pid: m.pid, gid: m.gid >>> 0, name: nm, x: m.x, z: m.z, t: performance.now() };
+      if (typeof window.mc3ghost.teleport === 'function') {
+        try { window.mc3ghost.teleport(m.x + 6, null, m.z + 6); sysLine('Taken to ' + nm + '.'); } catch (e) { sysLine('Could not move the car: ' + (e.message || e), true); }
+      } else sysLine(nm + ' is on your map: follow the marker at the top of the screen.');
+      if (mapOpen()) window.mc3ghost.toggleMap(false);
+    }
+    // the guide: direction and distance to the friend, at the top of the picture
+    const guideEl = document.createElement('div');
+    guideEl.style.cssText = 'position:fixed;top:44px;left:50%;transform:translateX(-50%);z-index:45;pointer-events:none;font:700 14px Verdana,Geneva,sans-serif;color:#fff;text-shadow:0 1px 3px #000;display:none';
+    document.body.appendChild(guideEl);
+    let gPrev = null, gHead = null;
+    setInterval(() => {
+      if (!guide) { guideEl.style.display = 'none'; return; }
+      const o = ghost.others.get(guide.gid); if (o) { guide.x = o.x; guide.z = o.z; }
+      const mp = myPos();
+      if (!mp || performance.now() - guide.t > 600000) { guideEl.style.display = 'none'; if (mp) guide = null; return; }
+      if (gPrev && Math.hypot(mp[0] - gPrev[0], mp[1] - gPrev[1]) > 1.5) gHead = Math.atan2(mp[1] - gPrev[1], mp[0] - gPrev[0]);
+      gPrev = mp;
+      const dx = guide.x - mp[0], dz = guide.z - mp[1], d = Math.hypot(dx, dz);
+      if (d < 25) { sysLine('You found ' + guide.name + '.'); guide = null; guideEl.style.display = 'none'; return; }
+      let arrow = '';
+      if (gHead != null) { let a = Math.atan2(dz, dx) - gHead; a = Math.atan2(Math.sin(a), Math.cos(a));
+        arrow = a > 2.75 || a < -2.75 ? '⬇' : a > 1.96 ? '↙' : a > 1.18 ? '⬅' : a > 0.39 ? '↖' : a > -0.39 ? '⬆' : a > -1.18 ? '↗' : a > -1.96 ? '➡' : '↘';
+        // the map's z grows up the screen: a turn toward +z from +x is to the left
+      }
+      const f = friends.list.find(x => x.pid === guide.pid);
+      guideEl.innerHTML = '<span style="font-size:22px;vertical-align:-3px">' + arrow + '</span> <span style="color:' + (f ? f.color : '#fff') + '">' + esc(guide.name) + '</span> ' + Math.round(d) + ' m';
+      guideEl.style.display = '';
+    }, 300);
+    // friends on the M map: an arrow in their colour, with their name, at any distance
+    const fov = document.createElement('canvas'); fov.style.cssText = 'position:fixed!important;pointer-events:none;z-index:51!important;display:none!important';
+    document.body.appendChild(fov);
+    (function drawFriends() {
+      requestAnimationFrame(drawFriends);
+      const mapCv = host && host.querySelector('canvas');
+      if (!mapCv || !mapOpen() || !friendByGid.size) { fov.style.setProperty('display', 'none', 'important'); return; }
+      const r = mapCv.getBoundingClientRect(); if (!r.width) return;
+      if (fov.width !== Math.round(r.width) || fov.height !== Math.round(r.height)) { fov.width = Math.round(r.width); fov.height = Math.round(r.height); }
+      // !important: the page's own rules stretch every canvas
+      for (const [k, v] of [['display', 'block'], ['left', r.left + 'px'], ['top', r.top + 'px'], ['width', r.width + 'px'], ['height', r.height + 'px']]) fov.style.setProperty(k, v, 'important');
+      const x = fov.getContext('2d'); x.clearRect(0, 0, fov.width, fov.height);
+      const now = performance.now();
+      for (const [g, f] of friendByGid) {
+        const o = ghost.others.get(g); if (!o || now - o.t > 5000) continue;
+        const [u, v] = ghost.uv(o.sx ?? o.x, o.sz ?? o.z), px = u * fov.width, py = v * fov.height;
+        const h = o.h || 0, dir = Math.atan2(-Math.sin(h) * (ghost.cal.flipZ ? -1 : 1), -Math.cos(h) * (ghost.cal.flipX ? -1 : 1));
+        x.save(); x.translate(px, py); x.rotate(dir + Math.PI / 2);
+        x.fillStyle = f.color; x.strokeStyle = '#000'; x.lineWidth = 2.5;
+        x.beginPath(); x.moveTo(0, -12); x.lineTo(-8, 9); x.lineTo(8, 9); x.closePath(); x.fill(); x.stroke(); x.restore();
+        x.font = '700 13px Verdana'; x.textAlign = 'center'; x.lineWidth = 3; x.strokeStyle = 'rgba(0,0,0,.85)'; x.fillStyle = f.color;
+        x.strokeText(f.name, px, py - 16); x.fillText(f.name, px, py - 16);
+      }
+    })();
+    function friendsHtml() {
+      const L = friends.list || [], on = L.filter(f => f.online).length;
+      let h = '<h3 class="sec">FRIENDS <span class="dim" style="letter-spacing:0">' + on + ' online · ' + L.length + '</span></h3>';
+      h += '<div class="row"><input id="sxFriend" maxlength="10" placeholder="Add by name" style="flex:1;min-width:0" value="' + esc(fAdd) + '"><button data-op="fadd">Add</button></div>';
+      const here = [...roster.values()].filter(p => !L.some(f => f.pid === p.pid));
+      if (here.length) h += '<div class="row"><select id="sxFhere" style="flex:1;min-width:0">' + here.map(p => '<option value="' + p.pid + '">' + esc((p.crew ? '[' + p.crew + '] ' : '') + p.name) + '</option>').join('') +
+                           '</select><button data-op="faddhere">Add friend</button></div>';
+      for (const r of friends.in || []) h += '<div class="mem"><span class="nm">' + flagImg(r.cc) + '<b>' + esc(r.name) + '</b> wants to be friends</span>' +
+        '<button data-op="facc" data-pid="' + r.pid + '">Accept</button><button data-op="fdec" data-pid="' + r.pid + '">No</button></div>';
+      for (const r of friends.out || []) h += '<div class="mem"><span class="nm dim">Asked ' + esc(r.name) + '…</span><button data-op="fcan" data-pid="' + r.pid + '">Cancel</button></div>';
+      for (const f of L.slice().sort((a, b) => b.online - a.online)) {
+        h += '<div class="mem"><span class="dot' + (f.online ? ' on' : '') + '"></span><span class="nm"><span style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;background:' + f.color + '"></span>' +
+          flagImg(f.cc) + (f.crew ? '<span style="color:#ffb300">[' + esc(f.crew) + ']</span> ' : '') + esc(f.name) +
+          (f.online ? (f.room !== room ? ' <span class="dim">· room ' + esc(f.room) + '</span>' : '') : ' <span class="dim">· seen ' + (f.seen ? esc(new Date(f.seen * 1000).toLocaleDateString()) : '?') + '</span>') + '</span>' +
+          '<button data-op="fmsg" data-pid="' + f.pid + '" title="Private message">Msg</button>' +
+          (f.online ? '<button data-op="fjoin" data-pid="' + f.pid + '" title="Go to them in free-roam">Join</button>' : '') +
+          '<button data-op="frem" data-pid="' + f.pid + '" title="Remove friend">✕</button></div>';
+      }
+      if (!L.length && !(friends.in || []).length) h += '<div class="dim">No friends yet. A name works if its player claimed it or is online now.</div>';
+      if (guide) h += '<div class="row dim">Guiding you to ' + esc(guide.name) + ' <button data-op="fstop">Stop</button></div>';
+      return h;
+    }
+    function friendClick(op, b) {
+      const f = (friends.list || []).find(x => x.pid === b.dataset.pid);
+      if (op === 'fadd') { const v = panel.querySelector('#sxFriend').value.trim(); if (v) { say({ t: 'friend', op: 'add', name: v }); fAdd = ''; } }
+      else if (op === 'faddhere') { const v = panel.querySelector('#sxFhere').value; if (v) say({ t: 'friend', op: 'add', pid: v }); }
+      else if (op === 'facc') say({ t: 'friend', op: 'accept', pid: b.dataset.pid });
+      else if (op === 'fdec' || op === 'fcan') say({ t: 'friend', op: 'decline', pid: b.dataset.pid });
+      else if (op === 'frem') { if (f && confirm('Remove ' + f.name + ' from your friends?')) say({ t: 'friend', op: 'remove', pid: f.pid }); }
+      else if (op === 'fmsg') { if (f) msgTo(f); }
+      else if (op === 'fjoin') { if (f) joinFriend(f); }
+      else if (op === 'fstop') { guide = null; renderPanel(); }
+      else return false;
+      return true;
     }
 
     // ── QR code (byte mode, error correction M, versions 1-10), written for this page ──
