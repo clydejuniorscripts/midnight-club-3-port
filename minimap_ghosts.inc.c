@@ -54,6 +54,7 @@ extern void sub_00299A60(void);
 static uint32_t s_pc_player;     /* the local player object, from sub_00291900(0) each HUD frame (real cars) */
 static void pc_frame(void);      /* real cars, stage 1 (below); once a frame from cars_frame */
 static void rc_frame(uint32_t mgr, float now);   /* real cars, stage 2 (below); after the slots */
+static void tp_frame(void);      /* teleport (below) */
 
 #define MC3_GHOSTS 16
 #define MC3_CARS 8
@@ -140,6 +141,10 @@ static struct mc3_ghost_table {
     uint32_t rc_slot[MC3_CARS];   /* +1472 car slot k's real car (its car object; 0 = the traffic car shows) */
     uint32_t rc_room_kb;    /* +1504 the page, tests: heap free (KB) a new model needs to be built (0 = 4608: a
                              *       model takes ~2 MB of the main heap, and the city keeps the rest) */
+    /* -- teleport (version 8, untested): the local car put down somewhere (a friend's "join") -- */
+    uint32_t tp_req;        /* +1508 the page: 1 = put the local car at tp_x/y/z facing tp_hx/hz */
+    float    tp_x, tp_y, tp_z, tp_hx, tp_hz;   /* +1512 where, and its forward row (out of the back) */
+    uint32_t tp_state;      /* +1532 1 done, 0xE.. failed at a step */
 } s_ghosts = { .version = 8, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
 
@@ -490,6 +495,7 @@ static void cars_frame(uint32_t mgr, float now)
 
     s_car_last_time = now;
     pc_frame();
+    tp_frame();
     if (!(dt > 0.0f)) dt = 0.0f;
     if (dt > 0.1f) dt = 0.1f;
     s_ghosts.car_frames++;
@@ -1135,6 +1141,43 @@ static void pc_probe(void)
 }
 
 /* once per frame (from cars_frame): build on request, then keep it beside the local car */
+/* ── Teleport: the local car put down at a place (a friend's "join") ─────────────────────────
+ * The physics writes the car's matrix into the matrix holder [VEH+0x1C] (+0x10, 3x4; word +8 its
+ * handle in the physics level [0x518B78]); the vehicle manager copies it to the drawn matrix
+ * (car+0xA0). As the traffic code does after moving a car (car_tell_level), the holder's matrix
+ * is written and the level told: level->vtbl[0x20](handle). Then the drawn matrix the same, so
+ * the picture doesn't lag a frame. Speed: the sim's (VEH+8) isn't touched yet -- a moving car
+ * keeps going. Untested (2026-11-11). */
+static void tp_frame(void)
+{
+    uint32_t veh, hold, car, lvl, handle;
+    float m[12], hl;
+    int k;
+    if (s_ghosts.tp_req != 1u) return;
+    s_ghosts.tp_req = 0;
+    if (!ghost_va_ok(s_pc_player) || !ghost_va_ok(veh = MEM32(s_pc_player + 0x14u))) { s_ghosts.tp_state = 0xE1u; return; }
+    hold = MEM32(veh + 0x1Cu); car = MEM32(veh + 0xCu);
+    if (!ghost_va_ok(hold) || !ghost_va_ok(car)) { s_ghosts.tp_state = 0xE2u; return; }
+    hl = sqrtf(s_ghosts.tp_hx * s_ghosts.tp_hx + s_ghosts.tp_hz * s_ghosts.tp_hz);
+    if (!isfinite(s_ghosts.tp_x) || !isfinite(s_ghosts.tp_y) || !isfinite(s_ghosts.tp_z) || !(hl > 1.0e-3f)) { s_ghosts.tp_state = 0xE3u; return; }
+    m[0] = s_ghosts.tp_hz / hl; m[1] = 0.0f; m[2] = -s_ghosts.tp_hx / hl;      /* right */
+    m[3] = 0.0f; m[4] = 1.0f; m[5] = 0.0f;                                       /* up */
+    m[6] = s_ghosts.tp_hx / hl; m[7] = 0.0f; m[8] = s_ghosts.tp_hz / hl;       /* forward (out of the back) */
+    m[9] = s_ghosts.tp_x; m[10] = s_ghosts.tp_y; m[11] = s_ghosts.tp_z;
+    fprintf(stderr, "[TELEPORT] from %.1f %.1f %.1f to %.1f %.1f %.1f (holder %08X handle %04X)\n",
+            MEMF(hold + 0x34u), MEMF(hold + 0x38u), MEMF(hold + 0x3Cu), m[9], m[10], m[11], hold, MEM16(hold + 8u));
+    for (k = 0; k < 12; k++) { MEMF(hold + 0x10u + 4u * (uint32_t)k) = m[k]; MEMF(car + 0xA0u + 4u * (uint32_t)k) = m[k]; }
+    lvl = MEM32(0x00518B78u); handle = MEM16(hold + 8u);
+    if (handle != 0xFFFFu && ghost_va_ok(lvl) && MEM32(lvl)) {
+        uint32_t sp0 = g_esp, ecx0 = g_ecx, eax0 = g_eax, edx0 = g_edx, target = MEM32(MEM32(lvl) + 0x20u);
+        recomp_func_t fn = recomp_lookup_manual(target);
+        if (!fn) fn = recomp_lookup(target);
+        if (fn) { PUSH32(g_esp, handle); g_ecx = lvl; PUSH32(g_esp, 0x000722F7u); fn(); }
+        g_esp = sp0; g_ecx = ecx0; g_eax = eax0; g_edx = edx0;
+        s_ghosts.tp_state = fn ? 1u : 0xE5u;
+    } else s_ghosts.tp_state = 0xE4u;
+}
+
 static void pc_frame(void)
 {
     uint32_t veh, car, lcar, k;
