@@ -2000,9 +2000,10 @@
       const mix = (h * 2654435761) >>> 0;
       let tod = [2, 1, 1, 0][h % 4];                                     // dusk, midnight, midnight, dawn
       let weather = (mix >>> 8) % 10 < 6 ? 0 : (mix >>> 8) % 10 < 8 ? 1 : 2;   // 60% clear, 20% cloudy, 20% rain
-      if (/^[0-2]$/.test(q.get('TOD') || '')) tod = +q.get('TOD');
+      let todOn = false;
+      if (/^[0-2]$/.test(q.get('TOD') || '')) { tod = +q.get('TOD'); todOn = true; }   // a test: time of day written too
       if (/^[0-2]$/.test(q.get('WEATHER') || '')) weather = +q.get('WEATHER');
-      return { tod, weather };
+      return { tod, weather, todOn };
     }
     function skyOverride(on) {
       try {
@@ -2018,8 +2019,13 @@
     // +8 weather) is also written straight, before each A on the way to free-roam.
     function skyWrite() {
       if (!st.sky) return;
-      try { const m = mem(), md = m.u32[(m.base + 0x507B24) >>> 2] >>> 0;
-            if (md >= 0x80000000 && md < 0x84000000) m.u32[(m.base + md + 8) >>> 2] = st.sky.weather; } catch (_) {}
+      try { const m = mem();
+            for (const g of [0x507B24, 0x507B20]) {                 // the race data and the Arcade setup it is copied from
+              const md = m.u32[(m.base + g) >>> 2] >>> 0;
+              if (md < 0x80000000 || md >= 0x84000000) continue;
+              m.u32[(m.base + md + 8) >>> 2] = st.sky.weather;
+              if (st.sky.todOn) m.u32[(m.base + md + 4) >>> 2] = st.sky.tod;
+            } } catch (_) {}
     }
     async function goOnline() {
       if (st.busy) return; st.busy = true; st.entered++; st.online = true; st.tGo = vnow();
