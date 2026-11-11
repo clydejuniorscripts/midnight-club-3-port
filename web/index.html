@@ -1240,7 +1240,9 @@
       const u = new Uint32Array(wasmMemory.buffer), f = new Float32Array(wasmMemory.buffer), i = p >>> 2;
       const seq = u[i + 3];
       if (seq !== selfSeq) { selfSeq = seq; selfAt = performance.now(); selfPos = [f[i + 4], f[i + 5], f[i + 6]]; selfFwd = [f[i + 7], f[i + 9]]; }
-      const now = performance.now(), online = !!mc3net.room && inRoam();
+      // a System Link race (mc3social.race, mode 'link', counting down or racing): the game draws the
+      // other racers itself, so no ghosts on top of them; a race run as ghosts in free roam keeps them
+      const now = performance.now(), online = !!mc3net.room && inRoam() && !raceLink();
       let n = 0;
       // more players than the engine's table holds (GMAX): the nearest ones (a 200-bot stress
       // test sent the first 16 heard, wherever they were, and left nearby players without an
@@ -1390,6 +1392,8 @@
     // first in line for the engine's slots; crew next; then the nearest.
     const styleOf = id => { try { return window.mc3social && mc3social.ghostStyle ? mc3social.ghostStyle(id >>> 0) : null; } catch (_) { return null; } };
     const rankOf = st => st && st.friend ? 0 : st && st.crew ? 1 : 2;
+    function raceLink() { const r = window.mc3social && mc3social.race;
+      return !!(r && r.mode === 'link' && (r.state === 'countdown' || r.state === 'racing')); }
     // Tags move with the picture, not ahead of it: the game thread has usually computed the
     // next frame (car and camera positions) while the screen still shows the one before, and
     // the picture changes ~20 times a second while this runs at 60. So on every new game
@@ -1438,7 +1442,7 @@
     }
     function drawTags() {
       const seen = new Set();
-      if (selfLive() && selfFwd && !!mc3net.room && inRoam() && !mapOpen) {
+      if (selfLive() && selfFwd && !!mc3net.room && inRoam() && !mapOpen && !raceLink()) {
         const cvs = document.getElementById('canvas'), W = cvs.clientWidth, H = cvs.clientHeight;
         const ar = (cvs.width || 1280) / (cvs.height || 720);
         let w = W, h = W / ar; if (h > H) { h = H; w = H * ar; }          // the picture inside the letterbox
