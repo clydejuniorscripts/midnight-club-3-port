@@ -620,6 +620,8 @@
     }
     // the car this player drives and its class (mc3menu.carClass, from the game's car table), for
     // the lobby's class lock: sent while in a lobby, the relay keeps only changes
+    // the game's internal car name (vp_jetta_03) as a person would say it (Jetta)
+    const carLabel = c => /^vp_/i.test(c) ? c.replace(/^vp_/i, '').replace(/_\d+$/, '').split('_').map(w => w ? w[0].toUpperCase() + w.slice(1) : w).join(' ') : c;
     function carClass(car) { try { return car && window.mc3menu && mc3menu.carClass ? (mc3menu.carClass(car) || '') : ''; } catch (_) { return ''; } }
     setInterval(() => { if (myLobby && myLobby.state === 'open') { const car = ghost.me.car || ''; say({ t: 'lobby', op: 'car', car, cls: carClass(car) }); } }, 2000);
     function startRace(L) {
@@ -684,7 +686,7 @@
              '<div class="dim">Ghost race (no contact): everyone online is a ghost, so nobody can ram you.</div>';
         for (const m of L.members) h += '<div class="mem"><span class="dot' + (m.online ? ' on' : '') + '"></span><span class="nm">' + flagImg(m.cc) +
           (m.crew ? '<span style="color:#ffb300">[' + esc(m.crew) + ']</span> ' : '') + esc(m.name) + (m.pid === L.host ? ' <span style="color:#ffcf7a">host</span>' : '') +
-          (m.car ? ' <span class="dim">· ' + esc(m.car) + (m.cls ? ' (' + esc(m.cls) + ')' : '') + '</span>' : '') +
+          (m.car ? ' <span class="dim">· ' + esc(carLabel(m.car)) + (m.cls ? ' (' + esc(m.cls) + ')' : '') + '</span>' : '') +
           (L.settings.cls && m.cls && m.cls !== L.settings.cls ? ' <span style="color:#ff7a6b">wrong class</span>' : '') +
           (m.pid === L.host ? '' : m.ready ? ' <span style="color:#7dffa0">✓ ready</span>' : ' <span class="dim">not ready</span>') + '</span>' +
           (host && m.pid !== pid && L.state === 'open' ? '<button data-op="rkick" data-pid="' + m.pid + '" title="Take out of the lobby">✕</button>' : '') + '</div>';
