@@ -222,6 +222,24 @@
       if (!since) since = now;
       if (!onAt && now - since >= 500) { onAt = now; el.classList.add('on'); bootRepAdd('[RELOAD] the game is loading: loading card on'); }
     }, 200); }
+  // A clock while driving (owner, 2026-11-11, from the nfsu2.xyz forum: "IRL clock under the map"):
+  // the local time, small, top right of the picture, only in the game proper (mode 0/1, no card up).
+  // ?CLOCK=0 or the saved mc3.clock = '0' hides it.
+  { const off = (() => { const q = new URLSearchParams(location.search).get('CLOCK'); if (q === '0' || q === '1') return q === '0';
+                        try { return localStorage.getItem('mc3.clock') === '0'; } catch (_) { return false; } })();
+    if (!off) {
+      const ck = document.createElement('div'); ck.id = 'mc3clock';
+      ck.style.cssText = 'position:absolute;top:10px;right:14px;z-index:20;display:none;pointer-events:none;' +
+        'font:700 15px/1 Verdana,Geneva,sans-serif;color:#fff;letter-spacing:.04em;text-shadow:0 0 4px #000,0 1px 2px #000';
+      const put = () => { const st = document.getElementById('stage'); if (st && !ck.parentNode) st.appendChild(ck); };
+      setInterval(() => {
+        put();
+        let m = -1; try { m = Module._web_game_mode(); } catch (_) {}
+        const show = (m === 0 || m === 1) && !document.querySelector('#boot.on,#joining.on,#reloading.on');
+        ck.style.display = show ? 'block' : 'none';
+        if (show) { const d = new Date(); ck.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
+      }, 1000);
+    } }
   // F9 (or the M panel's "Report a problem"): the last 400 log lines go to the host, for a
   // problem that only shows on the screen (a black screen, a freeze)
   window.mc3report = function (why) {
@@ -282,6 +300,18 @@
   // took the wait for a hang. The two short logos still play (the game doesn't let them
   // be skipped); the long intro film is cut as soon as the game accepts it.
   if (!('MC3_SKIP_MOVIES' in envFromUrl)) envFromUrl.MC3_SKIP_MOVIES = '1';
+  // Low-end mode (owner, 2026-11-11, from the nfsu2.xyz forum: "a version for low-end PCs"): the
+  // renderer's full-screen passes off (FXAA, sharpening) and plain texture filtering, and at most 4
+  // other players' cars (car_max). ?LOW=1 / ?LOW=0, else the saved mc3.low ('1'/'0', the site's
+  // Settings), else on by itself with 4 CPU threads or fewer. Explicit renderer settings win.
+  const LOWEND = (() => {
+    const q = new URLSearchParams(location.search).get('LOW'); if (q === '1' || q === '0') return q === '1';
+    try { const s = localStorage.getItem('mc3.low'); if (s === '1' || s === '0') return s === '1'; } catch (_) {}
+    return (navigator.hardwareConcurrency || 8) <= 4;
+  })();
+  window.mc3low = LOWEND;
+  if (LOWEND) for (const [k, v] of [['RECOMP_GL_FXAA', '0'], ['RECOMP_GL_SHARPEN', '0'], ['RECOMP_GL_ANISO', '1']])
+    if (!(k in envFromUrl)) envFromUrl[k] = v;
   // Browser storage for saves (OPFS) can be refused -- Firefox private windows and strict
   // privacy settings throw SecurityError -- and the engine then died 3 s in, every time
   // (2026-11-11: one Firefox player, three tries). So it is tried here first; if refused, the
@@ -618,7 +648,7 @@
     // [buttons, A, B, X, Y, Black, White, LT, RT, LX, LY, RX, RY]
     return [w, (k('hand') || k('accept')) ? 255 : 0, (k('weight') || k('back')) ? 255 : 0, k('nitro') ? 255 : 0,
             k('look') ? 255 : 0, k('cam') ? 255 : 0, k('headlight') ? 255 : 0, k('brake') ? 255 : 0, k('accel') ? 255 : 0,
-            ((k('right') ? 1 : 0) - (k('left') ? 1 : 0)) * 32767, 0, 0, 0];
+            ((k('right') ? 1 : 0) - (k('left') ? 1 : 0)) * 32767, 0, 0, 0];   // (a mouse camera on the right stick did nothing in free-roam: dropped, 2026-11-11)
   }
   // A controller: the Gamepad API's standard layout -> an Xbox pad (LB = White, RB = Black).
   function controllerPad(p) {
@@ -1376,7 +1406,7 @@
         const rc = renderCount();
         if (rc >= 0) {
           if (!fpsAt || now - fpsAt > 3000) { if (fpsAt && rc > fpsN) fpsVal = (rc - fpsN) * 1000 / (now - fpsAt); fpsAt = now; fpsN = rc; }
-          const want = fpsVal ? (fpsVal < 18 ? 4 : fpsVal < 25 ? 6 : 8) : 8;
+          const want = Math.min(window.mc3low ? 4 : 8, fpsVal ? (fpsVal < 18 ? 4 : fpsVal < 25 ? 6 : 8) : 8);   // low-end mode: 4 at most
           if (u[i + 294] !== want) u[i + 294] = want;
         }
       }
