@@ -139,7 +139,7 @@ static struct mc3_ghost_table {
     float    rc_yoff;       /* +1464 the page: added to a player's height for their real car */
     uint32_t rc_last;       /* +1468 the last build's result (1, or 0xE.. as pc_state) */
     uint32_t rc_slot[MC3_CARS];   /* +1472 car slot k's real car (its car object; 0 = the traffic car shows) */
-    uint32_t rc_room_kb;    /* +1504 the page, tests: heap free (KB) a new model needs to be built (0 = 4608: a
+    uint32_t rc_room_kb;    /* +1504 the page, tests: heap free (KB) a new model needs to be built (0 = 6400: a
                              *       model takes ~2 MB of the main heap, and the city keeps the rest) */
     /* -- teleport (version 8, untested): the local car put down somewhere (a friend's "join") -- */
     uint32_t tp_req;        /* +1508 the page: 1 = put the local car at tp_x/y/z facing tp_hx/hz */
@@ -1296,7 +1296,9 @@ static void pc_frame(void)
  * touching it: the level's teardown took those cars with it. */
 #define RC_POOL 10
 #define RC_ROOM_LOADED (1024 * 1024)       /* heap free needed to build a model already loaded */
-#define RC_ROOM_NEW    (4608 * 1024)       /* ... and one still on the disc (6.9 MB free in San Diego: two) */
+#define RC_ROOM_NEW    (6400 * 1024)       /* ... and one still on the disc: 6.9 MB free in San Diego, so ONE --
+                                              * going to the garage loads ~3 MB more into the same heap while the city
+                                              * stays (two real cars froze the game there: Heap overrun, 2026-11-11) */
 static int32_t  s_rc_room;
 static struct { uint32_t veh, car; int slot; char name[16]; uint32_t look, owner; } s_rc[RC_POOL];   /* look: their record's hash; owner: whose it was */
 static char     s_rc_bad[16][16];

@@ -1370,7 +1370,7 @@
       }
       if (u[i] >= 5 && NOCARS && u[i + 114]) u[i + 114] = 0;      // ?CARS=0: arrows and tags only
       // real cars (table v8 +1188 rc_on): each player with a car drawn in a real car of the model they
-      // chose, built by the game (minimap_ghosts.inc.c rc_frame); ?REALCARS=0 keeps the borrowed traffic cars
+      // chose, built by the game (minimap_ghosts.inc.c rc_frame); off unless ?REALCARS=1 (see REALCARS)
       if (u[i] >= 8) { const want = REALCARS ? 1 : 0; if (u[i + 297] !== want) u[i + 297] = want; }
       // online (the player came in through Play Online; mc3menu.st.online): no pedestrians and
       // no traffic but the other players' cars -- the engine reads it at city load and every
@@ -1384,7 +1384,10 @@
     // car, the player's id, x y z (where the game draws it), forward row x z, ...; +888 solid
     // (0: the cars cannot be hit), +892 each ghost's velocity x z.
     const NOCARS = new URLSearchParams(location.search).get('CARS') === '0';
-    const REALCARS = new URLSearchParams(location.search).get('REALCARS') !== '0';
+    // Real cars are opt-in (?REALCARS=1) for now (2026-11-11): each takes ~1.8 MB of the game's main heap
+    // and more elsewhere, and a trip to the garage with one built ran the game past its 64 MB (Heap
+    // overrun, or a write past the top: frozen or crashed). Players show as borrowed traffic cars.
+    const REALCARS = new URLSearchParams(location.search).get('REALCARS') === '1';
     const LOUD = new URLSearchParams(location.search).get('QUIET') === '0';
     const carKey = id => (id >>> 0) > 1 ? (id >>> 0) : 2;       // never 0 (unused) or 1 (an older page's 'on')
     // The kind of car a player chose, from its name in their position frames (vp_silverado_ss_04,
