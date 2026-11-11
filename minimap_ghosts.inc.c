@@ -172,24 +172,23 @@ static void ghost_arrow(uint32_t map, uint32_t ref, uint32_t fill, uint32_t outl
 
 void sub_000B0A50(void)
 {
-    static uint32_t seen_map[4], seen_frame[4], next_slot;
     static uint32_t cur_frame = 0xFFFFFFFFu, cur_calls;
     uint32_t map = g_ecx, arg = MEM32(g_esp + 0x04u);
     uint32_t frame = nv2a_gl_frame_count();
-    int first = 1, i;
 
     if (frame != cur_frame) { s_ghosts.per_frame = cur_calls; cur_calls = 0; cur_frame = frame; }
     cur_calls++;
     s_ghosts.calls++;
 
-    /* once per map per frame */
-    for (i = 0; i < 4; i++)
-        if (seen_map[i] == map) { first = seen_frame[i] != frame; seen_frame[i] = frame; break; }
-    if (i == 4) { seen_map[next_slot & 3] = map; seen_frame[next_slot & 3] = frame; next_slot++; }
-
     sub_000B0A50_gen();                  /* the game's own arrows; pops its argument */
 
-    if (first && ghost_va_ok(map)) {
+    /* Every call, like the game's own arrow. This used to be "once per map per frame",
+     * keyed on the renderer's frame count -- but the renderer runs on its own thread and
+     * counts the frames it has finished, so whenever the game got a frame ahead of it the
+     * count had not moved and the other players' arrows were skipped for that whole frame:
+     * they flashed off ~4% of frames (2026-11-11, owner: "minimap still flash"). The game
+     * calls this once per map per frame (per_frame = 1). */
+    if (ghost_va_ok(map)) {
         uint32_t ebx0 = g_ebx, esi0 = g_esi, edi0 = g_edi, ebp0 = g_ebp, esp0 = g_esp;
         uint32_t eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
         uint32_t params = MEM32(0x004D0620u), player, mtx = 0;

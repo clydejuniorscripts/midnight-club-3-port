@@ -1236,6 +1236,32 @@
       const fl = (h / 2) / Math.tan(tagCam.cfov * Math.PI / 360);
       return [ox + w / 2 + (xc / zc) * fl, oy + h / 2 - (yc / zc) * fl, zc];
     }
+    // Tags only for players this close (metres): far away the car is a few pixels and the
+    // tag only clutters the picture (owner, 2026-11-11). They fade in over the last 20 m.
+    const TAG_NEAR = 100;
+    // Tags move with the picture, not ahead of it: the game thread has usually computed the
+    // next frame (car and camera positions) while the screen still shows the one before, and
+    // the picture changes ~20 times a second while this runs at 60. So on every new game
+    // frame (self_seq) the camera and each player's position are saved, and tags are drawn
+    // from the frame TAG_LAG frames back -- they step with the car on screen.
+    const TAG_LAG = 1;
+    const tagSnaps = [];                                       // { seq, t, cam, cars: Map id -> [x, y, z] }
+    // where a player is, as the tag should show it: the car the game draws for them, else the
+    // last position heard carried on at their velocity (never the smoothed radar dot: it trails)
+    function tagPos(id, o, now) {
+      const car = carOf(id);
+      if (car) return car;
+      const e = Math.max(0, Math.min(0.35, (now - o.t) / 1000));
+      return [o.x + (o.vx || 0) * e, o.y, o.z + (o.vz || 0) * e];
+    }
+    function tagSnap(cam, now) {
+      const last = tagSnaps[tagSnaps.length - 1];
+      if (last && last.seq === selfSeq) return;
+      const cars = new Map();
+      for (const [id, o] of others) if (now - o.t <= GONE_MS) cars.set(id, tagPos(id, o, now));
+      tagSnaps.push({ seq: selfSeq, t: now, cam: cam ? Float32Array.from(cam) : null, self: selfPos.slice(), cars });
+      while (tagSnaps.length > TAG_LAG + 1) tagSnaps.shift();
+    }
     function drawTags() {
       const seen = new Set();
       if (selfLive() && selfFwd && !!mc3net.room && inRoam() && !mapOpen) {
@@ -1245,21 +1271,25 @@
         const ox = (W - w) / 2, oy = (H - h) / 2, f = (h / 2) / Math.tan(tagCam.fov * Math.PI / 360);
         let rx = selfFwd[0], rz = selfFwd[1]; const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;   // this row points out of the car's back
         const now = performance.now();
-        let cam = camAt(camVA); if (!camFits(cam)) { camVA = 0; cam = null; findCam(); cam = camAt(camVA); if (!camFits(cam)) cam = null; }
+        let camLive = camAt(camVA); if (!camFits(camLive)) { camVA = 0; camLive = null; findCam(); camLive = camAt(camVA); if (!camFits(camLive)) camLive = null; }
+        tagSnap(camLive, now);
+        const snap = tagSnaps[0];                              // TAG_LAG game frames back (or the oldest kept)
+        const cam = snap.cam, sp = snap.self;
         for (const [id, o] of others) {
           if (now - o.t > GONE_MS) continue;
-          const car = carOf(id);                               // the car the game is drawing for this player, if any
-          const dx = (car ? car[0] : (o.sx ?? o.x)) - selfPos[0], dz = (car ? car[2] : (o.sz ?? o.z)) - selfPos[2], dist = Math.hypot(dx, dz);
+          const pos = snap.cars.get(id) || tagPos(id, o, now);
+          const dx = pos[0] - sp[0], dz = pos[2] - sp[2], dist = Math.hypot(dx, dz);
           const ahead = -(dx * rx + dz * rz) + tagCam.back, right = dx * rz - dz * rx;
-          if (dist > tagCam.far) continue;
+          if (dist > TAG_NEAR) continue;
+          const car = pos;
           let sx, sy;
           if (cam) {                                           // through the game's own camera
-            const pr = camProject(cam, dx + selfPos[0], (car ? car[1] : o.y) + tagCam.head, dz + selfPos[2], ox, oy, w, h);
+            const pr = camProject(cam, pos[0], pos[1] + tagCam.head, pos[2], ox, oy, w, h);
             if (!pr) continue; sx = pr[0]; sy = pr[1];
           } else {
             if (ahead < 3) continue;
             sx = ox + w / 2 + (right / ahead) * f;
-            sy = oy + h / 2 - ((((car ? car[1] : o.y) - selfPos[1]) + tagCam.head - tagCam.up) / ahead) * f;
+            sy = oy + h / 2 - (((car[1] - sp[1]) + tagCam.head - tagCam.up) / ahead) * f;
           }
           if (sx < ox + 30 || sx > ox + w - 30 || sy < oy + 24 || sy > oy + h - 10) continue;
           let el = tagEls.get(id);
@@ -1284,7 +1314,7 @@
           el.children[1].textContent = Math.round(dist) + ' m';
           const k = Math.max(0.7, Math.min(1.1, 1.15 - dist / 900));
           el.style.transform = 'translate(' + sx.toFixed(1) + 'px,' + sy.toFixed(1) + 'px) translate(-50%,-100%) scale(' + k.toFixed(2) + ')';
-          el.style.opacity = dist > tagCam.far * 0.8 ? '0.55' : '1';
+          el.style.opacity = Math.max(0, Math.min(1, (TAG_NEAR - dist) / 20)).toFixed(2);
           seen.add(id);
         }
       }
