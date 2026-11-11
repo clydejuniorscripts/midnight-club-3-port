@@ -28,11 +28,14 @@
   // ── Identity: a player id and its secret, kept in this browser ─────────────────────
   // pid: 32 hex, public (others' crews and chat refer to it). key: secret; the relay keeps
   // only its hash and refuses the pid from a browser without it. gid: the id on this
-  // player's position frames ('GHST'), the pid's first 32 bits, so others can tell which
-  // car on the map is which player. Where storage is refused, a fresh id each visit.
+  // page's position frames ('GHST'), random for each page load, so others can tell which car
+  // is which; the relay learns pid <-> gid from 'hi', so the roster still maps cars to players.
+  // (It was the pid's first 32 bits -- the same in every tab and window of one browser -- and a
+  // page drops frames carrying its own id, so two players in one browser never saw each other,
+  // whoever joined first or last: owner, 2026-11-11.) Where storage is refused, a fresh pid each visit.
   let pid = lsGet('mc3.pid'), key = lsGet('mc3.key');
   if (!/^[0-9a-f]{32}$/.test(pid) || key.length < 16) { pid = hex(16); key = hex(16); lsSet('mc3.pid', pid); lsSet('mc3.key', key); }
-  const gid = (parseInt(pid.slice(0, 8), 16) >>> 0) > 1 ? (parseInt(pid.slice(0, 8), 16) >>> 0) : 2;
+  const gid = (() => { const a = new Uint32Array(1); do crypto.getRandomValues(a); while (a[0] < 2); return a[0] >>> 0; })();
   window.mc3id = { pid, gid, get key() { return key; } };
 
   const log = s => { try { (window.mc3log || []).push(s); } catch (_) {} };
