@@ -941,6 +941,55 @@ extern void sub_0029C720(void);
 extern void sub_000EC950(void);
 extern void sub_000885C0(void);
 
+/* Why the built car isn't drawn (static reading, 2026-11-11): a drawable instance (car + 8) links
+ * into its model's instance list (model = [inst + 0x10], list head model + 0x1C, inst +4 prev /
+ * +8 next; sub_00088860), and a model with instances links into its dictionary's active list
+ * (dictionary = [model + 8], vtable 0x4176C4; active head dict + 0xC, model +0x14 prev / +0x18
+ * next). A dictionary draws only its active models (sub_00088390 -> model vtbl+8 sub_00088760 ->
+ * each instance's vtbl+0x10). Registry: dict + 8 head, model + 0x10 next, model + 0xC name
+ * (sub_00088310 add, sub_00088330 remove, sub_000882B0 find). Built with the showroom's
+ * dictionaries the model sits in the garage's dictionary, which the city never draws. pc_swap
+ * bit 8: move it (and its active link) into the dictionary of the local car's model. */
+static int pc_dict_ok(uint32_t d) { return ghost_va_ok(d) && MEM32(d) == 0x004176C4u; }
+static void pc_move_model(void)
+{
+    uint32_t inst, m, d, lcar, lm, dc, n = 0, a = 0, x;
+    if (!(s_ghosts.pc_swap & 8u) || !ghost_va_ok(s_pc_player) || !ghost_va_ok(MEM32(s_pc_player + 0x14u))) return;
+    lcar = MEM32(MEM32(s_pc_player + 0x14u) + 0xCu);
+    inst = s_ghosts.pc_car + 8u;
+    m = MEM32(inst + 0x10u);
+    lm = ghost_va_ok(lcar) ? MEM32(lcar + 8u + 0x10u) : 0;
+    if (!ghost_va_ok(m) || !ghost_va_ok(lm)) { fprintf(stderr, "[REALCAR] move: model %08X local %08X -- no\n", m, lm); return; }
+    d = MEM32(m + 8u); dc = MEM32(lm + 8u);
+    for (x = ghost_va_ok(d) ? MEM32(d + 8u) : 0; ghost_va_ok(x) && n < 4096u; x = MEM32(x + 0x10u)) n++;
+    for (x = ghost_va_ok(d) ? MEM32(d + 0xCu) : 0; ghost_va_ok(x) && a < 4096u; x = MEM32(x + 0x18u)) a++;
+    fprintf(stderr, "[REALCAR] move: model %08X (vt %08X, inst head %08X) dict %08X (vt %08X, %u models, %u active)"
+            " -> local model %08X dict %08X (vt %08X); swap dicts %08X %08X %08X\n",
+            m, MEM32(m), MEM32(m + 0x1Cu), d, ghost_va_ok(d) ? MEM32(d) : 0, n, a, lm, dc, ghost_va_ok(dc) ? MEM32(dc) : 0,
+            MEM32(MEM32(0x4F3930u) + 0x14u), MEM32(MEM32(0x4F3930u) + 0x18u), MEM32(MEM32(0x4F3930u) + 0x1Cu));
+    if (d == dc || !pc_dict_ok(d) || !pc_dict_ok(dc)) return;
+    /* out of the garage's active list (sub_00088790's steps) */
+    if (MEM32(m + 0x14u) || MEM32(m + 0x18u) || MEM32(d + 0xCu) == m) {
+        uint32_t p = MEM32(m + 0x14u), q = MEM32(m + 0x18u);
+        if (p) MEM32(p + 0x18u) = q; else MEM32(d + 0xCu) = q;
+        if (q) MEM32(q + 0x14u) = p;
+        MEM32(m + 0x14u) = 0; MEM32(m + 0x18u) = 0;
+    }
+    /* out of its registry chain (sub_00088330), into the city's (sub_00088310) */
+    if (MEM32(d + 8u) == m) MEM32(d + 8u) = MEM32(m + 0x10u);
+    else for (x = MEM32(d + 8u); ghost_va_ok(x); x = MEM32(x + 0x10u))
+        if (MEM32(x + 0x10u) == m) { MEM32(x + 0x10u) = MEM32(m + 0x10u); break; }
+    MEM32(m + 0x10u) = MEM32(dc + 8u); MEM32(m + 8u) = dc; MEM32(dc + 8u) = m;
+    /* active in the city's dictionary while it has instances (sub_00088860's steps) */
+    if (MEM32(m + 0x1Cu)) {
+        uint32_t h = MEM32(dc + 0xCu);
+        MEM32(m + 0x14u) = 0; MEM32(m + 0x18u) = h;
+        if (h) MEM32(h + 0x14u) = m;
+        MEM32(dc + 0xCu) = m;
+    }
+    fprintf(stderr, "[REALCAR] move: model %08X now in dict %08X%s\n", m, dc, MEM32(m + 0x1Cu) ? ", active" : " (no instances)");
+}
+
 static uint32_t pc_build(void)
 {
     uint32_t setup = MEM32(0x507B20u), slot, record, fac, veh = 0;
@@ -1017,6 +1066,8 @@ static uint32_t pc_build(void)
     PUSH32(g_esp, 1u);
     PUSH32(g_esp, 0x000EC9A0u);
     g_ecx = s_ghosts.pc_car + 8u; sub_000885C0();
+    g_esp = esp0;
+    pc_move_model();
     g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
     return 1u;
 }
