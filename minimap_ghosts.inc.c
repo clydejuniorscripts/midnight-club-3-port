@@ -101,10 +101,24 @@ static struct mc3_ghost_table {
     uint32_t peds_skipped;  /* +1040 city loads without pedestrians */
     uint32_t peds_far;      /* +1044 pedestrian updates given a viewer outside the city */
     uint32_t cars_same_model; /* +1048 1 = a player's car is the same model on every screen */
-} s_ghosts = { .version = 5, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
+    /* -- version 6 -- */
+    uint32_t car_drawn[MC3_CARS]; /* +1052 car_frames when car k was last drawn (its drawable,
+                             *       sub_0006DFB0): a car the game culls -- behind a building
+                             *       (mcOccluderSystem) or off screen -- is not drawn, so the
+                             *       page hides its name tag (tags showed through walls) */
+    uint32_t ls_active;     /* +1084 1 while the game's loading-screen loop runs (sub_0001B500,
+                             *       set by its wrapper in recomp_manual.c): the page shows its
+                             *       loading card over in-game reloads instead of a black screen */
+    uint32_t ls_runs;       /* +1088 times that loop has started */
+    uint32_t gclass[MC3_GHOSTS]; /* +1092 the page: what kind of car ghost i chose (1 car,
+                             *       2 truck/SUV, 3 van; 0 unknown), so the borrowed traffic car
+                             *       is the nearest kind the city has (model_for) */
+} s_ghosts = { .version = 6, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
 
 EMSCRIPTEN_KEEPALIVE void *web_ghost_table(void) { return &s_ghosts; }
+/* the loading-screen loop starts (1) / ends (0); called from sub_0001B500's wrapper */
+void mc3_ghost_ls(int on) { s_ghosts.ls_active = on ? 1u : 0u; if (on) s_ghosts.ls_runs++; }
 static void quiet_targets(void);   /* online: empty streets (below) */
 
 static uint32_t ghost_f2u(float f) { union { float f; uint32_t u; } v; v.f = f; return v.u; }
@@ -627,6 +641,17 @@ void sub_00079C30(void)
         g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
     }
 
+    /* A borrowed car drives its own rails at its own speed (+0xE0) -- only where it is drawn
+     * is overwritten -- so its wheels turned at traffic speed even while its player stood
+     * still (owner, 2026-11-11). Its speed is the player's (the spring's velocity), 0 when
+     * stopped, before the game's update turns the wheels from it. */
+    slot = car_slot_of(veh);
+    if (slot >= 0 && s_ghosts.car[slot].age) {
+        float vx = s_ghosts.car[slot].vx, vz = s_ghosts.car[slot].vz, sp = sqrtf(vx * vx + vz * vz);
+        if (!(sp >= 0.3f) || sp > 200.0f) sp = 0.0f;
+        MEMF(veh + 0xE0u) = sp;
+    }
+
     sub_00079C30_gen();                  /* the game's own update; pops its arguments */
 
     slot = car_slot_of(veh);
@@ -778,9 +803,26 @@ static uint32_t model_hash(uint32_t h)
     return h;
 }
 
-static uint32_t model_for(uint32_t id)
+/* What kind of vehicle a traffic type is, from its name ([type+0xC], e.g. va_tacoma_sh):
+ * 2 truck/SUV, 3 van, else 1 car -- to match the kind of car a player chose (gclass). */
+static uint32_t model_kind(uint32_t ty)
 {
-    uint32_t h = id;
+    static const char *const truck[] = { "tacoma", "truck", "pickup", "silverado", "f150", "ram", "suv",
+                                         "tahoe", "explorer", "escalade", "hummer", "h1", "h2", 0 };
+    static const char *const van[] = { "odessey", "odyssey", "van", "caravan", "bus", 0 };
+    char s[40]; uint32_t p = MEM32(ty + 0xCu), k;
+    int i;
+    if (!ghost_va_ok(p)) return 1;
+    for (k = 0; k < sizeof s - 1; k++) { char c = (char)MEM8(p + k); if (!c) break; s[k] = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c); }
+    s[k] = 0;
+    for (i = 0; truck[i]; i++) if (strstr(s, truck[i])) return 2;
+    for (i = 0; van[i]; i++) if (strstr(s, van[i])) return 3;
+    return 1;
+}
+
+static uint32_t model_for(uint32_t id, uint32_t kind)
+{
+    uint32_t h = id, pick[64], np = 0, i;
     uint32_t mgr = ghost_va_ok(MEM32(0x004CA64Cu)) ? MEM32(MEM32(0x004CA64Cu) + 8u) : 0;
     /* the city can be torn down and rebuilt at the same address (restart, a new vehicle, the
      * garage): list the types again whenever the manager's type array is not what it was */
@@ -788,7 +830,23 @@ static uint32_t model_for(uint32_t id)
         || MEM16(mgr + 0x34u) != s_model_cnt) model_list(mgr);
     if (!s_model_n) return 0;
     h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16;
+    /* the kind of car the player chose, when the city has one (owner, 2026-11-11: "showing
+     * random vehicles"); the id still picks among them, the same on every screen */
+    if (kind) for (i = 0; i < s_model_n && np < 64; i++) if (model_kind(s_model_types[i]) == kind) pick[np++] = s_model_types[i];
+    if (np) return pick[h % np];
     return s_model_types[h % s_model_n];
+}
+
+/* the chosen-car kind the page wrote for the player with this id (0: unknown) */
+static uint32_t ghost_kind(uint32_t id)
+{
+    uint32_t n = s_ghosts.n, i;
+    if (n > MC3_GHOSTS) n = MC3_GHOSTS;
+    for (i = 0; i < n; i++) {
+        uint32_t key = s_ghosts.g[i].on == 1u ? 0x80000000u + i : s_ghosts.g[i].on;
+        if (key == id) return s_ghosts.gclass[i] <= 3u ? s_ghosts.gclass[i] : 0u;
+    }
+    return 0;
 }
 
 void sub_0006DFB0(void)
@@ -796,8 +854,9 @@ void sub_0006DFB0(void)
     uint32_t veh = g_ecx - 0x10u, want = 0, t138 = 0, t20 = 0;
     uint8_t b5 = 0, c16c = 0;
     int slot = car_slot_of(veh);
+    if (slot >= 0) s_ghosts.car_drawn[slot] = s_ghosts.car_frames;   /* drawn this frame: not culled */
     if (slot >= 0 && s_ghosts.car[slot].age && s_ghosts.cars_same_model)
-        want = model_for(s_ghosts.car[slot].id);
+        want = model_for(s_ghosts.car[slot].id, ghost_kind(s_ghosts.car[slot].id));
     if (want) {                          /* only a type the city has right now, and a car of its pool */
         uint32_t mgr = MEM32(MEM32(0x004CA64Cu) + 8u), arr = MEM32(mgr + 0x30u), n = MEM16(mgr + 0x34u), k;
         if (!car_live(mgr, veh) || !ghost_va_ok(arr) || n > 256) want = 0;
@@ -813,5 +872,46 @@ void sub_0006DFB0(void)
     } else want = 0;
     sub_0006DFB0_gen();                  /* the game's own draw; pops its argument */
     if (want) { MEM32(veh + 0x138u) = t138; MEM32(veh + 0x20u) = t20; MEM8(veh + 0xB5u) = b5; MEM8(veh + 0x16Cu) = c16c; }
+}
+
+/* ── USB: a transfer cleanup that could never end (the free-roam freeze, 2026-11-11) ──────
+ *
+ * Caught four times with the [THREADS] dump (two of them real players): the timer thread held
+ * the guest lock forever inside sub_00410234, the USB driver's routine that finishes a transfer
+ * (edx = the finished TD; edi = [TD+0x14] its endpoint). After a TD that is not the last of its
+ * transfer, it frees the endpoint's TDs from HeadP on (td = [0x529F80] + td->NextTD) until it has
+ * done one flagged "last" (TD+0x1C & 2) -- with no TailP check and no limit. A chain without
+ * such a TD (the emulated controller, usb/ohci.c, leaves one hardware never would: cause not
+ * found yet) runs past TailP into physical page 0 and loops there with the lock held, so every
+ * other thread -- and the picture -- stops for good.
+ * Before the game's code runs, the chain is checked; if it cannot end, the finished TD is
+ * flagged "last" so the loop stops after it. The rest of that one transfer's TDs leak, instead
+ * of the game freezing. Each one is logged ([USB]) so the cause can be chased. */
+extern void sub_00410234_gen(void);
+void sub_00410234(void)
+{
+    static unsigned s_fixed;
+    uint32_t td = g_edx, base = MEM32(0x529F80u), ed, p, tail, k, ok = 0;
+    if (ghost_va_ok(td) && (MEM8(td + 0x1Cu) & 2u)) ok = 1;          /* the finished TD is the last */
+    else if (ghost_va_ok(td) && ghost_va_ok(ed = MEM32(td + 0x14u))) {
+        /* its short-packet path (completion code 9 and the request's +0x1D set) also stops at a
+         * TD whose +0x1E is 2 ([ebp-1] cleared at loc_00410257); the error path does not */
+        uint32_t rq = MEM32(td + 0x18u);
+        int shortp = (MEM32(td) >> 28) == 9u && ghost_va_ok(rq) && MEM8(rq + 0x1Du) != 0;
+        p = MEM32(ed + 8u) & ~0xFu; tail = MEM32(ed + 4u) & ~0xFu;
+        for (k = 0; k < 64 && p && p != tail; k++) {                  /* the loop stops at a "last" TD */
+            uint32_t v = base + p;
+            if (!ghost_va_ok(v)) break;
+            if ((MEM8(v + 0x1Cu) & 2u) || (shortp && MEM8(v + 0x1Eu) == 2u)) { ok = 1; break; }
+            p = MEM32(v + 8u) & ~0xFu;
+        }
+    } else ok = 1;                                                     /* not ours to judge */
+    if (!ok && ghost_va_ok(td)) {
+        MEM8(td + 0x1Cu) |= 2u;
+        if (s_fixed++ < 20)
+            fprintf(stderr, "[USB] transfer cleanup could not end (TD %08X, endpoint %08X): stopped after it (%u)\n",
+                    td, MEM32(td + 0x14u), s_fixed);
+    }
+    sub_00410234_gen();
 }
 /* <<< mc3-web-port: minimap ghosts */

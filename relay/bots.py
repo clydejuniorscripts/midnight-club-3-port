@@ -75,6 +75,9 @@ def frame(bot_id, x, y, z, heading, name, cc="", crew="", vx=0.0, vz=0.0):
     return struct.pack("<4sBIffff10s2s10sff", b"GHST", 1, bot_id, x, y, z, heading,
                        name.encode()[:10], cc.encode()[:2], crew.encode()[:10], vx, vz)
 
+STILL = 0                                      # --still N: the first N bots stand still (tests)
+PARK = None                                    # --park X,Z: where they stand (else their route's start)
+
 async def bot(session, relay, room, k):
     name = NAMES[k] if k < len(NAMES) else f"Bot{k:03d}"
     bot_id = 0xB0700000 + k
@@ -88,7 +91,7 @@ async def bot(session, relay, room, k):
     else:
         route = ROUTES[k % len(ROUTES)]
         s = 60.0 * k + 37.0 * (k // len(ROUTES))
-    speed = 14 + (k * 7) % 17                     # world units per second
+    speed = 0 if k < STILL else 14 + (k * 7) % 17  # world units per second
     while not stopping:
         try:
             async with session.ws_connect(f"{relay}/lan?room={room}&name={name}&listen=0", heartbeat=20) as ws:
@@ -97,7 +100,9 @@ async def bot(session, relay, room, k):
                 while not stopping and not ws.closed:
                     now = time.monotonic(); dt = now - last; last = now
                     s += speed * dt
-                    x, z, vx, vz = route_at(route, s)
+                    x, z, vx, vz = route_at(route, s + (0.5 if speed == 0 else 0))   # parked: a direction to face
+                    if speed == 0 and PARK:                    # side by side, 7 units apart, facing +x
+                        x, z, vx, vz = PARK[0] + 7.0 * k, PARK[1], 1.0, 0.0
                     await ws.send_bytes(frame(bot_id, x, ROAD_Y, z, math.atan2(-vz, -vx), name,
                                               FLAGS[k % len(FLAGS)], CREWS[k % len(CREWS)],
                                               vx * speed, vz * speed))
@@ -112,7 +117,12 @@ async def main():
     ap.add_argument("--room", default="mc3")
     ap.add_argument("--relay", default="ws://127.0.0.1:8090")
     ap.add_argument("--near", action="store_true", help="every bot on the streets by the spawn")
+    ap.add_argument("--still", type=int, default=0, help="the first N bots stand still (wheels, tag tests)")
+    ap.add_argument("--park", default="", help="X,Z where the still bots stand (side by side)")
     a = ap.parse_args()
+    global STILL, PARK
+    STILL = max(0, a.still)
+    if a.park: PARK = tuple(float(v) for v in a.park.split(","))
     cf = pathlib.Path(__file__).with_name("city_routes.json")
     if not a.near and cf.exists():
         CITY.extend([tuple(p) for p in r] for r in json.loads(cf.read_text())["routes"])

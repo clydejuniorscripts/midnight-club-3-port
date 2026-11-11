@@ -60,6 +60,18 @@
   #joining { position:absolute; inset:0; z-index:26; display:none; align-items:center; justify-content:center;
              background:#000; transition:opacity .6s; }
   #joining.on { display:flex; }
+  /* In-game reloads (Restart Cruise, Go to Garage, ...): the game's loading loop runs behind a
+     black screen; this card says it is loading (shown while the table's ls_active is set). */
+  #reloading { position:absolute; inset:0; z-index:25; display:none; align-items:center; justify-content:center;
+               background:#000; }
+  #reloading.on { display:flex; }
+  #reloading .card { width:min(420px, calc(100vw - 48px)); text-align:center; }
+  #reloading .title { font:800 22px/1.1 system-ui,sans-serif; letter-spacing:.14em; margin-bottom:22px; }
+  #reloading .title span { display:block; margin-top:8px; font-size:12px; letter-spacing:.44em; color:var(--amber); }
+  #reloading .bar { height:6px; background:#1e1e22; border-radius:99px; overflow:hidden; position:relative; }
+  #reloading .bar i { position:absolute; top:0; bottom:0; width:35%; border-radius:99px; background:var(--amber);
+                      animation:mc3reload 1.1s ease-in-out infinite; }
+  @keyframes mc3reload { from { left:-35%; } to { left:100%; } }
   #joining.under { z-index:24; }            /* ?PLAY_ONLINE=1: waiting under the loading card */
   #stage:has(#boot:not(.on)) #joining.under { display:none; }   /* never over the disc picker */
   #joining.gone { opacity:0; }
@@ -94,6 +106,12 @@
         <div id="bootrow"><span id="bootphase">Getting the game ready…</span><span id="bootpct">0%</span></div>
         <div id="bootbar"><i></i></div>
         <div id="bootnote"></div>
+      </div>
+    </div>
+    <div id="reloading" role="status" aria-live="polite">
+      <div class="card">
+        <div class="title">MIDNIGHT CLUB 3<span>LOADING</span></div>
+        <div class="bar"><i></i></div>
       </div>
     </div>
     <div id="joining" role="status" aria-live="polite">
@@ -186,6 +204,24 @@
       log('[FREEZE] no new frame for ' + Math.round((now - since) / 1000) + ' s (frame ' + n + '); threads:');
       try { Module._web_threads_dump(); } catch (e) { log('[FREEZE] no thread dump: ' + e); }
     }, 2000); }
+  // In-game reloads (Restart Cruise, Go to Garage, a new race): the game's loading-screen loop
+  // runs (ghost table v6 +1084 ls_active, set by its wrapper) while the picture is black, which
+  // looked like a dead game. The #reloading card covers it -- after the first boot only (the
+  // boot card has that), never over the Play Online card, and only once the loop has run half
+  // a second, so a quick load doesn't flash. [RELOAD] lines go to the boot report.
+  { let since = 0, onAt = 0;
+    setInterval(() => {
+      let p; try { p = Module._web_ghost_table() >>> 0; } catch (_) { return; }
+      if (!p) return;
+      const u = new Uint32Array(wasmMemory.buffer), i = p >>> 2;
+      if (u[i] < 6) return;
+      const el = document.getElementById('reloading'), now = performance.now();
+      const booted = !!(window.mc3boot && mc3boot.st.done), joining = !!document.querySelector('#joining.on');
+      const active = u[i + 271] === 1 && booted && !joining;
+      if (!active) { since = 0; if (onAt) { bootRepAdd('[RELOAD] loading card off after ' + ((now - onAt) / 1000).toFixed(1) + ' s'); onAt = 0; } el.classList.remove('on'); return; }
+      if (!since) since = now;
+      if (!onAt && now - since >= 500) { onAt = now; el.classList.add('on'); bootRepAdd('[RELOAD] the game is loading: loading card on'); }
+    }, 200); }
   // F9 (or the M panel's "Report a problem"): the last 400 log lines go to the host, for a
   // problem that only shows on the screen (a black screen, a freeze)
   window.mc3report = function (why) {
@@ -1068,7 +1104,11 @@
     const mapImg = new Image(); let mapReady = false;
     mapImg.onload = () => { mapReady = true; }; mapImg.src = '/hudmap_sd.png';
     // World -> map calibration (tune live: mc3ghost.cal). Maps world x->u, z->v in 0..1.
-    const cal = { x0: -4000, x1: 4000, z0: -4000, z1: 4000, flipX: false, flipZ: false };
+    // Fitted 2026-11-11 (tools_city_routes.py): three streets recorded from the game's own
+    // traffic land on the image's road pixels (98%) with  pixel x = 345 + (x - 399.3) / 5,
+    // pixel y = 293 - (z + 31.1) / 5  on the 512 px image -- 5 world units a pixel, z up the
+    // image. (Was a ±4000 guess, so the M map put every player in the wrong place.)
+    const cal = { x0: -1325.7, x1: 1234.3, z0: -1126.1, z1: 1433.9, flipX: false, flipZ: true };
     function uv(x, z) { let u = (x - cal.x0) / (cal.x1 - cal.x0), v = (z - cal.z0) / (cal.z1 - cal.z0);
       if (cal.flipX) u = 1 - u; if (cal.flipZ) v = 1 - v; return [u, v]; }
     function w2c(x, z) { const [u, v] = uv(x, z); return [M0 + u * MS, M0 + v * MS]; }   // radar square
@@ -1154,7 +1194,7 @@
       const fb = (x, z, color, name, me, cc) => {
         const [u, v] = uv(x, z); const px = u * S, py = v * S;
         if (px < -30 || px > S + 30 || py < -30 || py > S + 30) return;
-        if (me) { fctx.save(); fctx.translate(px, py); fctx.rotate(myHeading + Math.PI / 2);
+        if (me) { fctx.save(); fctx.translate(px, py); fctx.rotate((cal.flipZ ? -myHeading : myHeading) + Math.PI / 2);
           fctx.fillStyle = '#ff2e2e'; fctx.strokeStyle = '#fff'; fctx.lineWidth = 3;
           fctx.beginPath(); fctx.moveTo(0, -17); fctx.lineTo(-11, 12); fctx.lineTo(11, 12); fctx.closePath(); fctx.fill(); fctx.stroke(); fctx.restore(); }
         else {   // another player: an arrow the way they drive, in the game's own "other humans" yellow
@@ -1219,7 +1259,9 @@
         // the car on between updates and smooths it itself, on its own clock
         f[g] = o.x; f[g + 1] = o.y; f[g + 2] = o.z;
         if (u[i] >= 5) { f[i + 223 + n * 2] = o.vx || 0; f[i + 224 + n * 2] = o.vz || 0; }
-        f[g + 3] = Math.cos(o.h); f[g + 4] = Math.sin(o.h); u[g + 5] = carKey(id); n++;
+        f[g + 3] = Math.cos(o.h); f[g + 4] = Math.sin(o.h); u[g + 5] = carKey(id);
+        if (u[i] >= 6) u[i + 273 + n] = carKind(o.car);         // their car's kind: the nearest traffic model
+        n++;
       }
       u[i + 17] = n;
       if (u[i] >= 5 && NOCARS && u[i + 114]) u[i + 114] = 0;      // ?CARS=0: arrows and tags only
@@ -1237,6 +1279,28 @@
     const NOCARS = new URLSearchParams(location.search).get('CARS') === '0';
     const LOUD = new URLSearchParams(location.search).get('QUIET') === '0';
     const carKey = id => (id >>> 0) > 1 ? (id >>> 0) : 2;       // never 0 (unused) or 1 (an older page's 'on')
+    // The kind of car a player chose, from its name in their position frames (vp_silverado_ss_04,
+    // "H1", "Jetta", ...): 2 truck/SUV, 3 van, 1 any other car, 0 not said. Until players are
+    // drawn in their real car, the engine borrows the traffic model of the same kind (gclass,
+    // table v6), the same on every screen -- instead of one picked at random (owner, 2026-11-11).
+    function carKind(name) {
+      const s = String(name || '').toLowerCase(); if (!s) return 0;
+      if (/escalade|\bh1\b|_h1|\bh2\b|_h2|hummer|silverado|\bram\b|_ram|f150|f-150|tahoe|navigator|titan|avalanche|sierra|tundra|cayenne|\bx5\b|range|durango|suv|truck|pickup|ssr/.test(s)) return 2;
+      if (/\bvan\b|_van|caravan|odyssey|sienna/.test(s)) return 3;
+      return 1;
+    }
+    // Was this player's car drawn in the last few game frames? (table version 6: car_drawn
+    // +1052, against car_frames +492.) The game doesn't draw a car it has culled -- behind a
+    // building (its occluder system) or off screen -- so a tag only shows over a car you can
+    // see. null: no car, or an engine without the field.
+    function carSeen(id) {
+      const p = table(); if (!p) return null;
+      const u = new Uint32Array(wasmMemory.buffer), i = p >>> 2; if (u[i] < 6) return null;
+      const key = carKey(id);
+      for (let k = 0; k < 8; k++) { const c = i + 126 + k * 12;
+        if (u[c] && u[c + 1] === key) return ((u[i + 123] - u[i + 263 + k]) >>> 0) <= 3; }
+      return null;
+    }
     function carOf(id) {
       const p = table(); if (!p) return null;
       const u = new Uint32Array(wasmMemory.buffer), i = p >>> 2; if (u[i] < 5) return null;
@@ -1258,7 +1322,7 @@
     tagLayer.style.cssText = 'position:absolute;inset:0;z-index:15;pointer-events:none;overflow:hidden';
     document.getElementById('stage').appendChild(tagLayer);
     const tagEls = new Map();
-    const tagCam = { back: 6.5, up: 2.4, head: 2.2, fov: 60, far: 700, pitch: 0, cfov: 60 };   // world units; fov/cfov = vertical, degrees
+    const tagCam = { back: 6.5, up: 2.4, head: 1.35, fov: 60, far: 700, pitch: 0, cfov: 60 };   // head: over the car's origin, just above its roof (was 2.2: a metre above the roof, "offset" up close -- owner, 2026-11-11)   // world units; fov/cfov = vertical, degrees
     let camVA = 0, camSought = 0;
     function camAt(va) {                                     // the 12 floats at va, or null
       if (!va) return null;
@@ -1326,10 +1390,13 @@
     function tagSnap(cam, now) {
       const last = tagSnaps[tagSnaps.length - 1];
       if (last && last.seq === selfSeq) return;
-      const cars = new Map(), px = selfPos[0], pz = selfPos[2], near2 = (TAG_NEAR + 60) ** 2;
+      const cars = new Map(), hidden = new Set(), px = selfPos[0], pz = selfPos[2], near2 = (TAG_NEAR + 60) ** 2;
       for (const [id, o] of others)                            // only those near enough for a tag
-        if (now - o.t <= GONE_MS && (o.x - px) ** 2 + (o.z - pz) ** 2 < near2) cars.set(id, tagPos(id, o, now));
-      tagSnaps.push({ seq: selfSeq, r: renderCount(), t: now, cam: cam ? Float32Array.from(cam) : null, self: selfPos.slice(), cars });
+        if (now - o.t <= GONE_MS && (o.x - px) ** 2 + (o.z - pz) ** 2 < near2) {
+          cars.set(id, tagPos(id, o, now));
+          if (carSeen(id) === false) hidden.add(id);           // the game culled the car: behind a wall
+        }
+      tagSnaps.push({ seq: selfSeq, r: renderCount(), t: now, cam: cam ? Float32Array.from(cam) : null, self: selfPos.slice(), cars, hidden });
       while (tagSnaps.length > 8) tagSnaps.shift();
     }
     // the snapshot that is on screen: the newest one the renderer has finished TAG_PAST frames
@@ -1361,7 +1428,7 @@
         for (const [id, o] of others) {
           if (now - o.t > GONE_MS) continue;
           const pos = snap.cars.get(id);                       // not in that frame: no tag yet (never a newer guess)
-          if (!pos) continue;
+          if (!pos || (snap.hidden && snap.hidden.has(id))) continue;
           const dx = pos[0] - sp[0], dz = pos[2] - sp[2], dist = Math.hypot(dx, dz);
           const ahead = -(dx * rx + dz * rz) + tagCam.back, right = dx * rz - dz * rx;
           if (dist > TAG_NEAR) continue;
@@ -1382,7 +1449,7 @@
             el.style.cssText = 'position:absolute;left:0;top:0;text-align:center;white-space:nowrap;will-change:transform;' +
               'font:700 14px/1.15 Verdana,Geneva,sans-serif;color:#fff;text-shadow:0 0 4px #000,0 1px 2px #000,0 0 8px rgba(0,0,0,.8)';
             el.innerHTML = '<div><img alt="" style="display:none;height:12px;margin-right:5px;vertical-align:-1px;border-radius:2px;box-shadow:0 0 3px #000"><span class="mc3-crew"></span><span></span></div>' +
-              '<div style="font-size:11px;font-weight:600;color:#ffd27a"></div><div style="font-size:10px;line-height:.9;color:#ffe14a">&#9660;</div>';
+              '<div style="font-size:10px;line-height:.9;color:#ffe14a">&#9660;</div>';   // flag, crew, name; no distance (owner, 2026-11-11)
             const im = el.firstChild.firstChild;
             im.onload = () => { im.style.display = ''; el._t = null; };              // the picture is there: drop the text flag
             im.onerror = () => { im.style.display = 'none'; el._pic = false; el._t = null; };
@@ -1395,7 +1462,6 @@
           const txt = (shown || !o.cc ? '' : flagText(o.cc) + ' ') + '' + (o.crew || '') + '' + (o.name || 'Player');
           if (el._t !== txt) { const [pre, crew, nm] = txt.split(''); const sp = el.firstChild.children;
             sp[1].textContent = crew; sp[1].style.display = crew ? '' : 'none'; sp[2].textContent = pre + nm; el._t = txt; }
-          el.children[1].textContent = Math.round(dist) + ' m';
           const k = Math.max(0.7, Math.min(1.1, 1.15 - dist / 900));
           el.style.transform = 'translate(' + sx.toFixed(1) + 'px,' + sy.toFixed(1) + 'px) translate(-50%,-100%) scale(' + k.toFixed(2) + ')';
           el.style.opacity = Math.max(0, Math.min(1, (TAG_NEAR - dist) / 20)).toFixed(2);
@@ -1475,7 +1541,7 @@
       const [px, py] = w2c(x, z);
       if (Math.hypot(px - cx, py - cy) > R + 6) return;             // off the map circle
       if (me) {
-        ctx.save(); ctx.translate(px, py); ctx.rotate(myHeading + Math.PI / 2);
+        ctx.save(); ctx.translate(px, py); ctx.rotate((cal.flipZ ? -myHeading : myHeading) + Math.PI / 2);
         ctx.fillStyle = '#ff2e2e'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
         ctx.beginPath(); ctx.moveTo(0, -8); ctx.lineTo(-5.5, 6); ctx.lineTo(5.5, 6); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
       } else {
