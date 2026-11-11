@@ -1244,8 +1244,14 @@
     // the picture changes ~20 times a second while this runs at 60. So on every new game
     // frame (self_seq) the camera and each player's position are saved, and tags are drawn
     // from the frame TAG_LAG frames back -- they step with the car on screen.
+    // With the renderer's frame count (Module._web_frame_count, engines from 2026-11-11) each
+    // snapshot also notes how many frames the renderer had finished when it was taken, and the
+    // tags use the newest snapshot the renderer has moved past since: when the picture stalls
+    // (a hitch, a screenshot) while the game thread runs on, the tags stop with the picture
+    // instead of running ahead of it (main session's check, 6af46d62). TAG_LAG is the fallback.
     const TAG_LAG = 1;
-    const tagSnaps = [];                                       // { seq, t, cam, cars: Map id -> [x, y, z] }
+    const tagSnaps = [];                                       // { seq, r, t, cam, cars: Map id -> [x, y, z] }
+    const renderCount = () => { try { return Module._web_frame_count ? Module._web_frame_count() >>> 0 : -1; } catch (_) { return -1; } };
     // where a player is, as the tag should show it: the car the game draws for them, else the
     // last position heard carried on at their velocity (never the smoothed radar dot: it trails)
     function tagPos(id, o, now) {
@@ -1259,8 +1265,21 @@
       if (last && last.seq === selfSeq) return;
       const cars = new Map();
       for (const [id, o] of others) if (now - o.t <= GONE_MS) cars.set(id, tagPos(id, o, now));
-      tagSnaps.push({ seq: selfSeq, t: now, cam: cam ? Float32Array.from(cam) : null, self: selfPos.slice(), cars });
-      while (tagSnaps.length > TAG_LAG + 1) tagSnaps.shift();
+      tagSnaps.push({ seq: selfSeq, r: renderCount(), t: now, cam: cam ? Float32Array.from(cam) : null, self: selfPos.slice(), cars });
+      while (tagSnaps.length > 8) tagSnaps.shift();
+    }
+    // the snapshot that is on screen: the newest one the renderer has finished TAG_PAST frames
+    // past. Tried with a pickup crossing at 5-30 m (2026-11-11): with 1 the tag sits on it in
+    // steady play and leads it by up to half a length in the first frame after a stall; with
+    // 2 it trails it by a length in steady play -- worse, since that is most of the time.
+    const TAG_PAST = 1;
+    function tagShown() {
+      const r = renderCount();
+      if (r >= 0 && tagSnaps.length && tagSnaps[0].r >= 0) {
+        for (let k = tagSnaps.length - 1; k >= 0; k--) if (tagSnaps[k].r + TAG_PAST <= r) return tagSnaps[k];
+        return tagSnaps[0];
+      }
+      return tagSnaps[Math.max(0, tagSnaps.length - 1 - TAG_LAG)];
     }
     function drawTags() {
       const seen = new Set();
@@ -1273,11 +1292,12 @@
         const now = performance.now();
         let camLive = camAt(camVA); if (!camFits(camLive)) { camVA = 0; camLive = null; findCam(); camLive = camAt(camVA); if (!camFits(camLive)) camLive = null; }
         tagSnap(camLive, now);
-        const snap = tagSnaps[0];                              // TAG_LAG game frames back (or the oldest kept)
+        const snap = tagShown();                               // the game frame on screen
         const cam = snap.cam, sp = snap.self;
         for (const [id, o] of others) {
           if (now - o.t > GONE_MS) continue;
-          const pos = snap.cars.get(id) || tagPos(id, o, now);
+          const pos = snap.cars.get(id);                       // not in that frame: no tag yet (never a newer guess)
+          if (!pos) continue;
           const dx = pos[0] - sp[0], dz = pos[2] - sp[2], dist = Math.hypot(dx, dz);
           const ahead = -(dx * rx + dz * rz) + tagCam.back, right = dx * rz - dz * rx;
           if (dist > TAG_NEAR) continue;
