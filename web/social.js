@@ -597,12 +597,15 @@
       return { modes: ['circuit', 'ordered', 'unordered', 'autocross', 'frenzy'], cities: ['San Diego', 'Atlanta', 'Detroit', 'Tokyo'], tracks: {} }; };
     const MODEN = { circuit: 'Circuit', ordered: 'Ordered checkpoints', unordered: 'Unordered checkpoints', autocross: 'Autocross', frenzy: 'Frenzy', free: 'Free' };
     const setText = st => (MODEN[st.mode] || st.mode) + ' · ' + st.city + (st.track ? ' · ' + st.track : '') + ' · ' + st.laps + ' lap' + (st.laps === 1 ? '' : 's') + (st.traffic ? ' · traffic' : '');
-    let raceStarted = null;                              // the race this page has driven into
+    let raceStarted = null, raceMode = '';               // the race this page has driven into; how
     function onLobby(m) {
       clockAt(m.now);
       const was = myLobby;
       myLobby = m.id ? m : null;
-      S.race = myLobby && myLobby.state !== 'open' ? { id: myLobby.id, race: myLobby.race, room: myLobby.room, state: myLobby.state, members: myLobby.members.map(x => ({ pid: x.pid, name: x.name })) } : null;
+      // mode: how the game races it, as the menu drive's raceStart says ({mode: 'link'}: one System
+      // Link race, where the game draws the others itself, so the page's ghosts go off); unset otherwise
+      S.race = myLobby && myLobby.state !== 'open' ? { id: myLobby.id, race: myLobby.race, room: myLobby.room, state: myLobby.state, mode: raceMode || undefined,
+                                                      members: myLobby.members.map(x => ({ pid: x.pid, name: x.name })) } : null;
       if (!myLobby && was) { if (chatCh === 'lobby') { chatCh = 'room'; showCh(); } leaveRaceRoom(); }
       if (myLobby && myLobby.state === 'racing' && raceStarted !== myLobby.race) startRace(myLobby);
       if (myLobby && myLobby.state === 'open' && raceStarted) leaveRaceRoom();
@@ -615,7 +618,9 @@
       const arg = { role: L.host === pid ? 'host' : 'guest', race: L.race, room: L.room, settings: L.settings,
                     players: L.members.map(x => ({ name: x.name, host: x.pid === L.host })) };
       if (window.mc3menu && typeof mc3menu.raceStart === 'function') {
-        Promise.resolve().then(() => mc3menu.raceStart(arg)).then(() => sysLine('Race on!'), e => {
+        Promise.resolve().then(() => mc3menu.raceStart(arg)).then(r => {
+          if (r && r.mode && raceStarted === L.race) { raceMode = String(r.mode); if (S.race) S.race.mode = raceMode; }
+          sysLine('Race on!'); }, e => {
           raceMsg = 'The game could not be put into the race: ' + (e && e.message || e) + '. Pick it in Arcade: ' + setText(L.settings); sysLine(raceMsg, true); renderPanel(); });
       } else {
         raceMsg = (arg.role === 'host' ? 'Host the race' : 'Join ' + (L.members.find(x => x.pid === L.host) || {}).name + "'s race") + ' in the game: ' + setText(L.settings) + '.';
@@ -625,7 +630,7 @@
     }
     function leaveRaceRoom() {
       if (!raceStarted) return;
-      raceStarted = null; raceMsg = '';
+      raceStarted = null; raceMsg = ''; raceMode = '';
       try { if (window.mc3menu && mc3menu.raceLeave) mc3menu.raceLeave(); } catch (_) {}
       if ((net.room || '').startsWith('race-')) net.join(Q.get('ROOM') || 'mc3');
     }
