@@ -145,8 +145,34 @@
   // never sees it (mc3h.hold): on a busy computer a frame can take 250 ms.
   const mc3frame = window.mc3frame = { ms: 0, at: 0 };
   const HITCH = /^\[hitch\] frame \d+: (\d+) ms/;
+  // Boot report: the boot's milestones ([BOOT] / [PLAY] / [NET] / [WEB] lines, the engine's
+  // first frames, frame times) go back to the game server (/boot-log), so a slow start on any
+  // computer can be looked at from the host (/dev/boots, local only). No personal data: a random
+  // id per visit, the time since the page opened, the line, the frame time, CPU cores / memory.
+  const bootRep = { id: Math.random().toString(36).slice(2, 10), q: [], n: 0, done: false,
+    sys: { cores: navigator.hardwareConcurrency || 0, memGB: navigator.deviceMemory || 0,
+           ua: (navigator.userAgent.match(/(Chrome|Firefox|Edg|OPR)\/\d+/) || [''])[0], vis: '' } };
+  const BOOTREP_RX = /^\s*\[(BOOT|PLAY|NET|WEB|SAVES|JOIN)\]|PCRTC_START|joined room|first frame/;
+  function bootRepAdd(t) {
+    if (bootRep.done || bootRep.n > 400) return;
+    bootRep.n++;
+    bootRep.q.push([Math.round(performance.now()), String(t).slice(0, 200), mc3frame.ms | 0, document.hidden ? 1 : 0]);
+  }
+  function bootRepFlush(final) {
+    if (!bootRep.q.length && !final) return;
+    const body = JSON.stringify({ id: bootRep.id, sys: bootRep.sys, final: !!final, q: bootRep.q.splice(0) });
+    try { navigator.sendBeacon('boot-log', new Blob([body], { type: 'application/json' })); } catch (_) {}
+  }
+  setInterval(() => bootRepFlush(false), 5000);
+  addEventListener('pagehide', () => bootRepFlush(true));
+  let pcrtcSeen = 0;
   function log(t) {
     if (bootLine) bootLine(t);
+    if (!bootRep.done && typeof t === 'string') {
+      if (t.indexOf('PCRTC_START') >= 0) { if (pcrtcSeen++ === 0) bootRepAdd('first frame on screen'); }
+      else if (BOOTREP_RX.test(t)) bootRepAdd(t);
+      else if (t.startsWith('[hitch]') && bootRep.n < 300 && Math.random() < 0.2) bootRepAdd(t);
+    }
     if (t.charCodeAt(0) === 91 && t.startsWith('[hitch]')) { const h = HITCH.exec(t); if (h) { mc3frame.ms = +h[1]; mc3frame.at = performance.now(); } }
     if (!logAll && NOISE.test(t)) return;
     lines.push(t);

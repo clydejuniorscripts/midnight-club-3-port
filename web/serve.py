@@ -228,6 +228,32 @@ async def dev_requests(request):
         _recent.clear()
     return web.json_response(rows)
 
+# Boot reports from the page (index.html bootRep): each visit's boot milestones with times and
+# frame times, kept in memory (the last 40 visits), readable on the host at /dev/boots. No
+# personal data: a random visit id, times, the game's log lines, CPU cores / memory.
+_boots = {}
+async def boot_log(request):
+    try:
+        body = await request.content.read(65536)
+        d = json.loads(body)
+        vid = str(d.get("id", ""))[:12]
+        if not vid:
+            raise ValueError
+        v = _boots.setdefault(vid, {"first": time.time(), "sys": d.get("sys", {}), "lines": [],
+                                    "via": "tunnel" if request.headers.get("Cf-Ray") else "local"})
+        v["last"] = time.time()
+        v["lines"].extend((d.get("q") or [])[:400])
+        del v["lines"][600:]
+        while len(_boots) > 40:
+            _boots.pop(min(_boots, key=lambda k: _boots[k]["first"]))
+    except Exception:
+        pass
+    return web.Response(status=204)
+
+async def dev_boots(request):
+    local_only(request)
+    return web.json_response(sorted(_boots.items(), key=lambda kv: kv[1]["first"]))
+
 async def boot_profile(request):
     v, files = disc_info()
     try:
@@ -386,6 +412,8 @@ app.router.add_get("/gc/{v:[0-9a-f]+}/{idx:[0-9]+}/{path:.+}", gc_chunk)
 app.router.add_get("/boot-profile.json", boot_profile)
 app.router.add_get("/dev/profile", dev_profile)
 app.router.add_get("/dev/requests", dev_requests)
+app.router.add_post("/boot-log", boot_log)
+app.router.add_get("/dev/boots", dev_boots)
 app.router.add_get("/js/{v:[0-9a-f]+-[0-9a-f]+}/mcdub3.js", engine_js)
 app.router.add_get("/engine.json", engine_json)
 app.router.add_get("/engine/{v:[0-9a-f]+-[0-9a-f]+}/mcdub3.bin", engine_wasm)
