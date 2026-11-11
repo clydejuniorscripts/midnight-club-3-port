@@ -1874,6 +1874,7 @@
       if (!join.on) return;
       join.on = false; clearInterval(join.iv);
       log('[PLAY] joining card off after ' + Math.round((vnow() - join.t0) / 100) / 10 + ' s (' + why + ')');
+      if (st.sky) setTimeout(() => { clearInterval(st.skyIv); skyOverride(false); }, 3000);   // read at load: no longer needed
       jFill.style.width = '100%'; jEl.classList.add('gone');
       setTimeout(() => { if (!join.on) jEl.classList.remove('on', 'gone'); }, 650);
     }
@@ -1917,8 +1918,42 @@
       st.claimed++; goOnline();
       return true;
     }
+    // Shared weather online: everyone loading free-roam in the same UTC hour gets the same weather
+    // (tested 2026-11-11: rain shows). Time of day isn't changed: free-roam draws its night whatever
+    // the race data says (dusk/dawn written, still night), so everyone already shares it. The game's own overrides do it -- [0x517F44] "tod" and [0x517EE4] "weather" point to a
+    // name, which the race start (sub_002408E0) looks up (dawn/midnight/dusk at 0x47CDA4, clear/
+    // cloudy/rainy at 0x47CDB0) and writes into the race data [0x507B24] +4 / +8. Set for Play
+    // Online, taken back once driving so Career and Arcade keep their own. ?TOD=0..2 ?WEATHER=0..2.
+    function sharedSky() {
+      const q = new URLSearchParams(location.search), h = Math.floor(Date.now() / 3600000);
+      const mix = (h * 2654435761) >>> 0;
+      let tod = [2, 1, 1, 0][h % 4];                                     // dusk, midnight, midnight, dawn
+      let weather = (mix >>> 8) % 10 < 6 ? 0 : (mix >>> 8) % 10 < 8 ? 1 : 2;   // 60% clear, 20% cloudy, 20% rain
+      if (/^[0-2]$/.test(q.get('TOD') || '')) tod = +q.get('TOD');
+      if (/^[0-2]$/.test(q.get('WEATHER') || '')) weather = +q.get('WEATHER');
+      return { tod, weather };
+    }
+    function skyOverride(on) {
+      try {
+        const m = mem(), rd = va => m.u32[(m.base + va) >>> 2] >>> 0, wr = (va, v) => { m.u32[(m.base + va) >>> 2] = v >>> 0; };
+        if (!on) { wr(0x517F44, 0); wr(0x517EE4, 0); return; }
+        const s = sharedSky(), tn = rd(0x47CDA4 + 4 * s.tod), wn = rd(0x47CDB0 + 4 * s.weather);
+        if (!tn || !wn) return;
+        wr(0x517EE4, wn); st.sky = s;
+        log('[SKY] online: ' + ['clear', 'cloudy', 'rainy'][s.weather] + ' (time of day: free-roam always draws its own night)');
+      } catch (e) { log('[SKY] ' + (e && e.message || e)); }
+    }
+    // The Arcade path doesn't go through that race start: the race data [0x507B24] (+4 time of day,
+    // +8 weather) is also written straight, before each A on the way to free-roam.
+    function skyWrite() {
+      if (!st.sky) return;
+      try { const m = mem(), md = m.u32[(m.base + 0x507B24) >>> 2] >>> 0;
+            if (md >= 0x80000000 && md < 0x84000000) m.u32[(m.base + md + 8) >>> 2] = st.sky.weather; } catch (_) {}
+    }
     async function goOnline() {
       if (st.busy) return; st.busy = true; st.entered++; st.online = true; st.tGo = vnow();
+      skyOverride(true);
+      clearInterval(st.skyIv); st.skyIv = setInterval(skyWrite, 100);   // through the menu and the load: the game sets its own on the way
       joinShow();
       log('[PLAY] Play Online chosen: starting shared free-roam (San Diego)');
       try {
@@ -2282,6 +2317,7 @@
     // the host for the site's Vehicle picker: POST /cars) -- then goes on with A (pickCar).
     async function arcadeToRoam() {
       for (let i = 0; i < 12 && mc3h.mode() === 3; i++) {
+        skyWrite();                                           // the shared sky, before the A that loads the city
         await mc3h.A();
         joinSay('Joining online…', null, Math.min(38, 15 + 6 * (i + 1)));
         const wait = Math.max(1000, mc3h.hold(0) * 1.5);     // longer when the game's frames are slow
