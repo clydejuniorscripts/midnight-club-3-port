@@ -80,6 +80,7 @@
          color:#cfcac0; font:12px/1.35 ui-monospace,Consolas,monospace; padding:8px; box-sizing:border-box;
          white-space:pre-wrap; }
 </style>
+<script src="/social.js"></script>
 </head>
 <body>
 <header><b>MIDNIGHT CLUB 3 · WEB</b><span id="status">ready</span></header>
@@ -997,7 +998,7 @@
   // RE and no cross-session pointer needed — each browser self-locates its car.
   window.mc3ghost = (function () {
     const MAGIC = 0x54534847;                 // 'GHST' little-endian
-    const myId = (Math.random() * 0xFFFFFFFF) >>> 0;
+    const myId = (window.mc3id && mc3id.gid) || ((Math.random() * 0xFFFFFFFF) >>> 0);   // the player id's first 32 bits (social.js)
     let myName = (localStorage.getItem('mc3.name') || ((location.hash + location.search).match(/name=([A-Za-z0-9_ ]{1,10})/) || [])[1] || ('Player' + myId.toString(16).slice(0, 2))).toString().replace(/[^A-Za-z0-9_ ]/g, '').trim().slice(0, 10) || 'Player';
     const others = new Map();                 // id -> {x,y,z,h,name,cc,crew,t,sx,sz}
     let carVA = 0, rawPos = null, prev = null, myHeading = 0, calibrating = false, outliers = 0;

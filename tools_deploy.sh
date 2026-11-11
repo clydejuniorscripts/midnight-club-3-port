@@ -3,6 +3,7 @@
 set -e
 S=/mnt/c/Games/mc3-web-port/web; D=~/mc3-web/web
 cp $S/index.html $D/index.html
+cp $S/social.js $D/social.js            # chat, crews and voice (relay/social.py)
 mkdir -p $D/fonts && cp -u $S/fonts/*.woff2 $D/fonts/ 2>/dev/null || true   # page fonts
 mkdir -p $D/flags && cp -u $S/flags/*.png $D/flags/ 2>/dev/null || true   # country flags for the name tags
 if ! cmp -s $S/serve.py $D/serve.py; then

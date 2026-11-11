@@ -15,15 +15,22 @@ Endpoints
   GET /rooms                    [{ id, count, full, kind }]
   GET /                         health text
 
-Limits: 8 players/room (matches MC3 System Link), 64 KB/frame, per-socket rate
+Limits: 64 players/room (MC3_MAX_ROOM), 64 KB/frame, per-socket rate
 cap. Anti-abuse is coarse on purpose — the relay can't see the game, so this is
 casual-grade (PORT_PLAN.md s4). Run:  python relay.py [--port 8099] [--host 0.0.0.0]
 """
-import argparse, asyncio, time, json
+import argparse, asyncio, os, struct, time, json
 from collections import defaultdict
 from aiohttp import web, WSMsgType
+import social              # identity, crews, chat, voice signalling (social.py)
 
-MAX_ROOM = 8               # MC3 System Link caps at 8
+# Players per room. Was 8 (MC3's System Link lobby); free-roam is one shared city, so a room
+# now holds a few dozen (2026-11-11). The page draws the 16 nearest on the game's minimap and
+# gives cars to the 8 nearest (minimap_ghosts.inc.c), so more players cost only bandwidth:
+# each one receives everyone's ~20 frames/s of ~71 bytes (64 players: ~90 KB/s down each).
+MAX_ROOM = int(os.environ.get("MC3_MAX_ROOM", 64))
+GHST = b"GHST"
+CREW_AT, CREW_LEN = 37, 10 # the crew name in a position frame (web/index.html mc3ghost)
 MAX_FRAME = 64 * 1024      # bytes per message
 RATE_BYTES = 1_000_000     # per-socket bytes/sec ceiling (>> the ~24 KB/s expected)
 RATE_MSGS = 400            # per-socket messages/sec ceiling
@@ -115,6 +122,16 @@ async def ws_relay(request, kind):
                     continue
                 if not me.allow(len(data)):
                     continue  # over the rate cap: drop this frame
+                if len(data) >= 25 and data[:4] == GHST:
+                    # a position frame: note where this player is (nearby chat), and make the
+                    # crew it shows the player's real crew (social.py), not whatever was typed
+                    gid, x, _y, z = struct.unpack_from("<Ifff", data, 5)
+                    social.note_pos(room_id, gid, x, z)
+                    if me.listen and len(data) >= CREW_AT + CREW_LEN:
+                        tag = social.crew_for_gid(room_id, gid)
+                        b = (tag or "").encode("ascii", "ignore")[:CREW_LEN].ljust(CREW_LEN, bytes(1))
+                        if data[CREW_AT:CREW_AT + CREW_LEN] != b:
+                            data = data[:CREW_AT] + b + data[CREW_AT + CREW_LEN:]
                 for peer, m in list(room.items()):
                     if peer is ws or peer.closed or not m.listen:
                         continue
@@ -199,6 +216,7 @@ def make_app():
     app.router.add_get("/roam", roam)
     app.router.add_get("/players", players)
     app.router.add_get("/rooms", rooms_list)
+    social.install(app)
     return app
 
 

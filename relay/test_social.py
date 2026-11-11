@@ -1,0 +1,165 @@
+"""Checks for social.py + the bigger rooms in relay.py, on a private relay (in-memory DB).
+Run:  python test_social.py      (prints PASS/FAIL lines and a summary)"""
+import asyncio, json, os, struct, sys, time, secrets
+os.environ["MC3_SOCIAL_DB"] = ":memory:"
+from aiohttp import ClientSession, WSMsgType
+from aiohttp.test_utils import TestServer
+from relay import make_app, MAX_ROOM
+
+fails = 0
+def check(ok, what):
+    global fails
+    print(("PASS " if ok else "FAIL ") + what); fails += 0 if ok else 1
+
+
+def ghst(gid, x, z, crew=b"FAKE"):
+    b = bytearray(71); b[0:4] = b"GHST"; b[4] = 1
+    struct.pack_into("<Iffff", b, 5, gid, x, 0.0, z, 0.0)
+    b[25:30] = b"Bob\0\0"; b[35:37] = b"US"; b[37:37 + len(crew)] = crew
+    return bytes(b)
+
+
+class P:
+    """one player: a /lan socket (positions) and a /social socket (everything else)"""
+    def __init__(self, name):
+        self.name = name; self.pid = secrets.token_hex(16); self.key = secrets.token_hex(16)
+        self.gid = int(self.pid[:8], 16); self.msgs = []; self.frames = []
+    async def open(self, sess, base, room="mc3", lan=True):
+        if lan:
+            self.lan = await sess.ws_connect(f"{base}/lan?room={room}&batch=1")
+            asyncio.ensure_future(self._rd(self.lan, self.frames))
+        self.soc = await sess.ws_connect(f"{base}/social?room={room}")
+        asyncio.ensure_future(self._rd(self.soc, self.msgs))
+        await self.say(t="hi", pid=self.pid, key=self.key, gid=self.gid, name=self.name, cc="JM")
+    async def _rd(self, ws, out):
+        async for m in ws:
+            if m.type == WSMsgType.TEXT and m.data != "pong": out.append(json.loads(m.data))
+            elif m.type == WSMsgType.BINARY: out.append(m.data)
+    async def say(self, **m): await self.soc.send_str(json.dumps(m))
+    def got(self, **want):
+        return [m for m in self.msgs if all(m.get(k) == v for k, v in want.items())]
+    def last_me(self):
+        ms = self.got(t="me"); return ms[-1] if ms else None
+
+
+async def main():
+    srv = TestServer(make_app()); await srv.start_server()
+    base = f"ws://{srv.host}:{srv.port}"
+    async with ClientSession() as sess:
+        # 1. a room bigger than 8: 40 players all hear each other
+        check(MAX_ROOM >= 40, f"MAX_ROOM is {MAX_ROOM}")
+        socks = []
+        for i in range(40):
+            socks.append(await sess.ws_connect(f"{base}/lan?room=big&batch=1"))
+        got = [0] * 40
+        async def rd(i):
+            async for m in socks[i]:
+                if m.type == WSMsgType.BINARY:
+                    d = m.data
+                    if d[:4] == b"GBAT":
+                        o = 4
+                        while o + 2 <= len(d):
+                            n = d[o] | d[o + 1] << 8; o += 2 + n; got[i] += 1
+                    else: got[i] += 1
+        tasks = [asyncio.ensure_future(rd(i)) for i in range(40)]
+        for rep in range(20):                                   # 1 s at 20 Hz
+            for i, s in enumerate(socks): await s.send_bytes(ghst(1000 + i, i * 10.0, 0.0))
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.4)
+        exp = 20 * 39
+        check(min(got) >= exp * 0.97, f"40 in one room: each got {min(got)}..{max(got)} of {exp} frames")
+        r = await sess.get(f"http://{srv.host}:{srv.port}/players?rooms=big"); body = await r.json()
+        check(body["rooms"][0]["count"] == 40 and not body["rooms"][0]["full"], f"/players: {body['rooms']}")
+        for s in socks: await s.close()
+        for t in tasks: t.cancel()
+
+        # 2. identity
+        a, b, c = P("Alice"), P("Bob"), P("Cara")
+        for p in (a, b, c): await p.open(sess, base)
+        await asyncio.sleep(0.2)
+        check(a.last_me() and a.last_me()["pid"] == a.pid, "hello registers the player id")
+        evil = P("Evil"); evil.pid = a.pid
+        await evil.open(sess, base, lan=False); await asyncio.sleep(0.1)
+        check(bool(evil.got(t="err")), "someone else's player id with the wrong key is refused")
+        ros = c.got(t="roster")
+        check(ros and {x["pid"] for x in ros[-1]["players"]} >= {a.pid, b.pid, c.pid}, "roster lists the room")
+
+        # 3. crews
+        await a.say(t="crew", op="create", tag="DUBS", open=False); await asyncio.sleep(0.1)
+        check(a.last_me()["crew"] and a.last_me()["crew"]["tag"] == "DUBS" and a.last_me()["role"] == "leader", "create crew -> leader")
+        await b.say(t="crew", op="create", tag="dubs"); await asyncio.sleep(0.1)
+        check(bool(b.got(t="err")), "tags are unique ignoring case")
+        await b.say(t="crew", op="join", tag="DUBS"); await asyncio.sleep(0.1)
+        check(not b.last_me()["crew"], "invite-only crew refuses an uninvited join")
+        await a.say(t="crew", op="invite", pid=b.pid); await asyncio.sleep(0.1)
+        check(b.last_me()["invites"] and b.last_me()["invites"][0]["tag"] == "DUBS", "invite reaches the player")
+        await b.say(t="crew", op="join", tag="DUBS"); await asyncio.sleep(0.1)
+        check(b.last_me()["crew"] and len(b.last_me()["crew"]["members"]) == 2, "invited player joins")
+        check(any(m.get("p", {}).get("pid") == b.pid and m["p"]["crew"] == "DUBS" for m in c.got(t="upd")), "the room sees B's new crew tag")
+        r = await sess.get(f"http://{srv.host}:{srv.port}/crews"); lst = await r.json()
+        check(lst and lst[0]["tag"] == "DUBS" and lst[0]["members"] == 2 and lst[0]["online"] == 2, f"GET /crews {lst}")
+
+        # crew tag on the position frames is the real one
+        c.frames.clear()
+        await a.lan.send_bytes(ghst(a.gid, 0.0, 0.0, b"LIES")); await asyncio.sleep(0.15)
+        def frames_of(p):
+            out = []
+            for d in p.frames:
+                if d[:4] == b"GBAT":
+                    o = 4
+                    while o + 2 <= len(d):
+                        n = d[o] | d[o + 1] << 8; out.append(d[o + 2:o + 2 + n]); o += 2 + n
+                else: out.append(d)
+            return out
+        fr = [f for f in frames_of(c) if struct.unpack_from("<I", f, 5)[0] == a.gid]
+        check(fr and fr[-1][37:47].rstrip(b"\0") == b"DUBS", f"relay rewrites the crew in A's frame: {fr[-1][37:47] if fr else None}")
+        await c.lan.send_bytes(ghst(c.gid, 100.0, 0.0, b"DUBS")); await asyncio.sleep(0.15)
+        fr = [f for f in frames_of(a) if struct.unpack_from("<I", f, 5)[0] == c.gid]
+        check(fr and fr[-1][37:47].rstrip(b"\0") == b"", "a player not in DUBS can't wear its tag")
+
+        # 4. chat
+        for p in (a, b, c): p.msgs.clear()
+        await a.say(t="chat", ch="room", text="hello\x07 everyone"); await asyncio.sleep(0.1)
+        check(all(p.got(t="chat", ch="room") and p.got(t="chat")[0]["text"] == "hello everyone" for p in (a, b, c)), "room chat reaches all (control chars stripped)")
+        await a.say(t="chat", ch="crew", text="crew only"); await asyncio.sleep(0.1)
+        check(b.got(t="chat", ch="crew") and not c.got(t="chat", ch="crew"), "crew chat: crew yes, others no")
+        # positions: A at 0,0 ; B at 1000,0 ; C at 100,0 (sent above)
+        await b.lan.send_bytes(ghst(b.gid, 1000.0, 0.0)); await a.lan.send_bytes(ghst(a.gid, 0.0, 0.0)); await asyncio.sleep(0.1)
+        await a.say(t="chat", ch="near", text="anyone close"); await asyncio.sleep(0.1)
+        check(c.got(t="chat", ch="near") and not b.got(t="chat", ch="near") and a.got(t="chat", ch="near"), "nearby chat: 100 m yes, 1000 m no")
+        await a.say(t="chat", ch="room", text="x" * 500); await asyncio.sleep(0.1)
+        check(len(c.got(t="chat")[-1]["text"]) == 160, "length cap 160")
+        for i in range(8): await c.say(t="chat", ch="room", text=f"spam {i}")
+        await asyncio.sleep(0.15)
+        check(len([m for m in a.got(t="chat") if m["text"].startswith("spam")]) == 5 and c.got(t="sys"), "rate limit: 5 per 8 s")
+
+        # 5. voice signalling
+        a.msgs.clear(); b.msgs.clear(); c.msgs.clear()
+        await a.say(t="voice", on=True); await a.say(t="rtc", to=b.pid, d={"sdp": "x"}); await a.say(t="talk", ch="crew", on=True)
+        await asyncio.sleep(0.1)
+        check(b.got(t="rtc", **{"from": a.pid}) and not c.got(t="rtc"), "rtc goes to the one player")
+        check(b.got(t="talk", ch="crew") and c.got(t="talk"), "talk state reaches the room")
+        check(any(m.get("p", {}).get("v") for m in c.got(t="upd")), "voice on shows in the roster")
+
+        # crew mates in another room still get crew chat and rtc
+        d = P("Dan"); await d.open(sess, base, room="other", lan=False); await asyncio.sleep(0.1)
+        await a.say(t="crew", op="invite", pid=d.pid); await asyncio.sleep(0.1)
+        await d.say(t="crew", op="join", tag="dubs"); await asyncio.sleep(0.1)
+        await a.say(t="chat", ch="crew", text="across rooms"); await a.say(t="rtc", to=d.pid, d={"x": 1}); await asyncio.sleep(0.1)
+        check(d.got(t="chat", ch="crew") and d.got(t="rtc"), "crew chat and voice reach a crew mate in another room")
+
+        # leader leaves -> next member leads; last one out deletes the crew
+        await a.say(t="crew", op="leave"); await asyncio.sleep(0.1)
+        check(b.last_me()["role"] == "leader", "leader leaves: the longest-standing member leads")
+        await b.say(t="crew", op="leave"); await d.say(t="crew", op="leave"); await asyncio.sleep(0.1)
+        r = await sess.get(f"http://{srv.host}:{srv.port}/crews"); lst = await r.json()
+        check(lst == [], "empty crew is removed")
+        # HTTP crew API
+        r = await sess.post(f"http://{srv.host}:{srv.port}/crew", json={"pid": c.pid, "key": c.key, "op": "create", "tag": "Web Crew"})
+        j = await r.json(); check(j["ok"] and j["me"]["crew"]["tag"] == "Web Crew", "POST /crew create")
+        r = await sess.post(f"http://{srv.host}:{srv.port}/crew", json={"pid": c.pid, "key": "wrongwrongwrong1", "op": "leave"})
+        check(r.status == 403, "POST /crew with the wrong key is refused")
+    await srv.close()
+    print("SUMMARY", "OK" if not fails else f"{fails} FAILED")
+
+asyncio.run(main())

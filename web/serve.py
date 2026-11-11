@@ -423,6 +423,10 @@ async def font_file(request):
         raise web.HTTPNotFound()
     return web.FileResponse(p, headers={"Cache-Control": "public, max-age=604800", "Content-Type": "font/woff2"})
 
+async def social_js(request):
+    # web/social.js: player id, crews, chat and voice (the relay side is relay/social.py)
+    return web.FileResponse(repo / "web" / "social.js", headers={"Cache-Control": "no-cache", "Content-Type": "text/javascript"})
+
 async def menu_text(request):
     # web/menu-text.json: the owner's rewording of the game's on-screen text (see index.html)
     p = repo / "web" / "menu-text.json"
@@ -457,6 +461,7 @@ app.router.add_get("/{name:mcdub3\\.(js|wasm)}", build_file)
 app.router.add_get("/flags/{cc:[a-z][a-z]}.png", flag_png)
 app.router.add_get("/fonts/{name:[a-z0-9-]+}.woff2", font_file)
 app.router.add_get("/menu-text.json", menu_text)
+app.router.add_get("/social.js", social_js)
 app.router.add_get("/cars", cars_get)
 app.router.add_post("/cars", cars_post)
 app.router.add_get("/gc/{v:[0-9a-f]+}/manifest.bin", gc_manifest)
