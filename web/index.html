@@ -2721,8 +2721,31 @@
     // [0x51885C] (count [0x518860]; 0x1C an entry: +0 name, +4 class 0..3 = D C B A -- the Jetta is 0,
     // "Class D / Tuners" in the garage). For lobbies locked to a class (social.js). null if unknown.
     const classCache = new Map();
+    // Also takes the menu's name ("Jetta", "Golf R32", what mc3ghost.me.car holds): the local player's
+    // own car through internalCar(), any other by its letters against the table's vp_ names
+    // ("Monte Carlo" -> vp_montecarlo_78, "H1" -> vp_hummer_02).
+    const MENU_ALIAS = { h1: 'hummer', h2: 'h2', '300c': 'chrysler300c', 'ctsv': 'ctsv', 'escalade': 'escalade' };
     function carClass(name) {
-      name = String(name || ''); if (!/^vp_[a-z0-9_]{2,20}$/.test(name)) return null;
+      name = String(name || '').trim();
+      if (!/^vp_/.test(name)) {
+        if (!name) return null;
+        if (st.car && name.toLowerCase() === String(st.car).toLowerCase()) { const v = internalCar(); if (v) return carClass(v); }
+        const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (classCache.has('menu:' + key)) return classCache.get('menu:' + key);
+        let m0; try { m0 = mem(); } catch (_) { return null; }
+        const rd0 = va => m0.u32[(m0.base + va) >>> 2] >>> 0, tb0 = rd0(0x51885C), n0 = m0.u32[(m0.base + 0x518860) >>> 2] & 0xFFFF;
+        if (tb0 < 0x80000000 || n0 > 400) return null;
+        const want = MENU_ALIAS[key] || key;
+        let hit = null;
+        for (let k = 0; k < n0 && !hit; k++) {
+          const np = rd0(tb0 + k * 0x1C); if (!np) continue;
+          let s = ''; for (let j = 0; j < 24; j++) { const c = m0.u8[m0.base + np + j]; if (!c) break; s += String.fromCharCode(c); }
+          const core = s.replace(/^vp_/, '').replace(/_\d+$/, '').replace(/[^a-z0-9]/g, '');
+          if (core === want) hit = s;
+        }
+        const c0 = hit ? carClass(hit) : null; classCache.set('menu:' + key, c0); return c0;
+      }
+      if (!/^vp_[a-z0-9_]{2,20}$/.test(name)) return null;
       if (classCache.has(name)) return classCache.get(name);
       let m; try { m = mem(); } catch (_) { return null; }
       const rd = va => m.u32[(m.base + va) >>> 2] >>> 0, tb = rd(0x51885C), n = m.u32[(m.base + 0x518860) >>> 2] & 0xFFFF;
