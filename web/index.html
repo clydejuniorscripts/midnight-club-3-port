@@ -1163,7 +1163,9 @@
     // Free-roam = mode 0, but the game also reports 0 while it boots (logos, intro), so it
     // only counts once the front end (mode 3) has been seen.
     let sawFront = false;
-    const inRoam = () => { const m = mc3h.mode(); if (m === 3) sawFront = true; return sawFront && m === 0; };
+    // driving: game mode 0 -- or 1, which is what it reports after a trip to the garage (owner, 2026-11-11:
+    // back from the garage, friends still on the map but gone from the game: the page had stopped sending them)
+    const inRoam = () => { const m = mc3h.mode(); if (m === 3) sawFront = true; return sawFront && (m === 0 || m === 1); };
     // The corner minimap overlay is off by default: the game draws its own minimap while
     // driving, and a second map on top of it is clutter. ?RADAR=1 turns the overlay back on.
     // Other players are still on the full map (press M).
@@ -1380,7 +1382,7 @@
       }
       if (u[i] >= 5 && NOCARS && u[i + 114]) u[i + 114] = 0;      // ?CARS=0: arrows and tags only
       // real cars (table v8 +1188 rc_on): each player with a car drawn in a real car of the model they
-      // chose, built by the game (minimap_ghosts.inc.c rc_frame); off unless ?REALCARS=1 (see REALCARS)
+      // chose, built by the game (minimap_ghosts.inc.c rc_frame); on unless ?REALCARS=0 (see REALCARS)
       if (u[i] >= 8) { const want = REALCARS ? 1 : 0; if (u[i + 297] !== want) u[i + 297] = want; }
       // online (the player came in through Play Online; mc3menu.st.online): no pedestrians and
       // no traffic but the other players' cars -- the engine reads it at city load and every
@@ -1394,10 +1396,11 @@
     // car, the player's id, x y z (where the game draws it), forward row x z, ...; +888 solid
     // (0: the cars cannot be hit), +892 each ghost's velocity x z.
     const NOCARS = new URLSearchParams(location.search).get('CARS') === '0';
-    // Real cars are opt-in (?REALCARS=1) for now (2026-11-11): each takes ~1.8 MB of the game's main heap
-    // and more elsewhere, and a trip to the garage with one built ran the game past its 64 MB (Heap
-    // overrun, or a write past the top: frozen or crashed). Players show as borrowed traffic cars.
-    const REALCARS = new URLSearchParams(location.search).get('REALCARS') === '1';
+    // Real cars were opt-in for an afternoon (2026-11-11): each takes ~1.8 MB of the game's main heap, and a
+    // trip to the garage with them built ran the game past its 64 MB or into their leftovers (frozen/crashed).
+    // On again (2026-11-11 evening) with the 128 MB guest (108 MB heap) and real cars destroyed the game's way
+    // when a load starts (rc_drop_all): garage trips with 4 real cars tested both ways. ?REALCARS=0 turns them off.
+    const REALCARS = new URLSearchParams(location.search).get('REALCARS') !== '0';
     const LOUD = new URLSearchParams(location.search).get('QUIET') === '0';
     const carKey = id => (id >>> 0) > 1 ? (id >>> 0) : 2;       // never 0 (unused) or 1 (an older page's 'on')
     // The kind of car a player chose, from its name in their position frames (vp_silverado_ss_04,

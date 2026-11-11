@@ -1047,12 +1047,12 @@ static void pc_move_model(void)
     fprintf(stderr, "[REALCAR] move: model %08X now in dict %08X%s\n", m, dc, MEM32(m + 0x1Cu) ? ", active" : " (no instances)");
 }
 
-static uint32_t s_rcb_veh, s_rcb_car;   /* what rc_build_rec built */
+static uint32_t s_rcb_veh, s_rcb_car, s_rcb_cfg;   /* what rc_build_rec built (+ its config, factory +0x4C) */
 static uint32_t rc_build_rec(uint32_t record)
 {
     uint32_t fac, veh = 0;
     uint32_t ebx0 = g_ebx, esi0 = g_esi, edi0 = g_edi, ebp0 = g_ebp, esp0 = g_esp, eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
-    s_rcb_veh = s_rcb_car = 0;
+    s_rcb_veh = s_rcb_car = s_rcb_cfg = 0;
     if (!ghost_va_ok(record)) return 0xE2u;
     fac = (g_esp - 0x600u) & ~0xFu;      /* the factory object, on this thread's stack like the game's */
     g_esp = fac - 0x20u;
@@ -1105,6 +1105,7 @@ static uint32_t rc_build_rec(uint32_t record)
     /* it returns the vehicle through a tail call to sub_0032CE70 (eax = [this + 0x44]), which
      * doesn't reach a C caller's g_eax: read it where that returns it from (first try, E3) */
     veh = ghost_va_ok(g_eax) ? g_eax : MEM32(fac + 0x44u);
+    s_rcb_cfg = MEM32(fac + 0x4Cu);   /* registered with [0x4D31CC] by sub_000F2000; the player keeps it at +0x10 */
     g_esp = fac - 0x20u;
     PUSH32(g_esp, 0x002923C3u);
     g_ecx = fac; sub_0029C720();
@@ -1126,6 +1127,7 @@ static uint32_t rc_build_rec(uint32_t record)
     return 1u;
 }
 
+static uint32_t s_pc_cfg;
 static uint32_t pc_build(void)
 {
     uint32_t setup = MEM32(0x507B20u), slot, r;
@@ -1133,7 +1135,7 @@ static uint32_t pc_build(void)
     slot = MEM32(setup + 0x3D4u);
     if (slot > 7u) slot = 0;
     r = rc_build_rec(MEM32(setup + 0x11Cu + slot * 0x2Cu));
-    s_ghosts.pc_veh = s_rcb_veh; s_ghosts.pc_car = s_rcb_car;
+    s_ghosts.pc_veh = s_rcb_veh; s_ghosts.pc_car = s_rcb_car; s_pc_cfg = s_rcb_cfg;
     if (r == 1u) pc_move_model();
     return r;
 }
@@ -1297,11 +1299,11 @@ static void pc_frame(void)
  * touching it: the level's teardown took those cars with it. */
 #define RC_POOL 10
 #define RC_ROOM_LOADED (1024 * 1024)       /* heap free needed to build a model already loaded */
-#define RC_ROOM_NEW    (6400 * 1024)       /* ... and one still on the disc: 6.9 MB free in San Diego, so ONE --
-                                              * going to the garage loads ~3 MB more into the same heap while the city
-                                              * stays (two real cars froze the game there: Heap overrun, 2026-11-11) */
+#define RC_ROOM_NEW    (6400 * 1024)       /* ... and one still on the disc: always room left for a garage trip (~3.6 MB
+                                              * more into the same heap while the city stays). 64 MB guest: 6.9 MB free
+                                              * in San Diego, so one; 128 MB guest (108 MB heap): ~62 MB free, all 8 slots */
 static int32_t  s_rc_room;
-static struct { uint32_t veh, car; int slot; char name[16]; uint32_t look, owner; } s_rc[RC_POOL];   /* look: their record's hash; owner: whose it was */
+static struct { uint32_t veh, car, cfg; int slot; char name[16]; uint32_t look, owner; } s_rc[RC_POOL];   /* look: their record's hash; owner: whose it was */
 static char     s_rc_bad[16][16];
 static int      s_rc_badn;
 static float    s_rc_next;
@@ -1460,7 +1462,7 @@ static void rc_frame(uint32_t mgr, float now)
                         fprintf(stderr, "[REALCAR] slot %d '%s': build %X, vehicle %08X, car %08X, heap free %d -> %d KB\n", k, name, res,
                                 s_rcb_veh, s_rcb_car, s_rc_room / 1024, hp ? (int)(MEM32(hp + 0xCu) - MEM32(hp + 0x10u)) / 1024 : -1); }
                     if (res == 1u) {
-                        s_rc[r].veh = s_rcb_veh; s_rc[r].car = s_rcb_car; s_rc[r].slot = k;
+                        s_rc[r].veh = s_rcb_veh; s_rc[r].car = s_rcb_car; s_rc[r].cfg = s_rcb_cfg; s_rc[r].slot = k;
                         memcpy(s_rc[r].name, name, 16); s_rc[r].look = look; s_rc[r].owner = c->id;
                         s_ghosts.rc_built++;
                         if (!rc_valid(r)) {
@@ -1500,18 +1502,54 @@ static void rc_frame(uint32_t mgr, float now)
  * its model's draw list, and the pool and the stage-1 car forgotten, before the level is torn down.
  * Left linked, the teardown walked into them and the game went on with wild pointers (garage trip
  * with 4 real cars on a 128 MB guest, 2026-11-11: "[ICALL] target ... is not code", then frozen). */
+/* A built car destroyed the way the game destroys a player's (sub_00299A10, the player's base
+ * destructor): the vehicle by its own scalar-deleting destructor VEH->vtbl[0](1), its config out of
+ * [0x4D31CC]'s 16-slot table (sub_000F1C30; refcounted -- every build took a slot), then the vehicle
+ * data (the model and paint, VEH+0x68) by its destructor vtbl[0](1). Unlinking the car alone left
+ * the level holding pointers into it: the garage load crashed (2026-11-11). */
+extern void sub_000F1C30(void);
+static void rc_vt0_delete(uint32_t obj)
+{
+    uint32_t sp0 = g_esp, target;
+    recomp_func_t fn;
+    if (!ghost_va_ok(obj) || !ghost_va_ok(MEM32(obj))) return;
+    target = MEM32(MEM32(obj));
+    fn = recomp_lookup_manual(target);
+    if (!fn) fn = recomp_lookup(target);
+    if (!fn) { fprintf(stderr, "[REALCAR] no destructor at %08X for %08X\n", target, obj); return; }
+    PUSH32(g_esp, 1u); PUSH32(g_esp, 0x00299A3Cu);
+    g_ecx = obj; fn();
+    g_esp = sp0;
+}
+static void rc_destroy(uint32_t veh, uint32_t car, uint32_t cfg)
+{
+    uint32_t ebx0 = g_ebx, esi0 = g_esi, edi0 = g_edi, ebp0 = g_ebp, esp0 = g_esp, eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
+    uint32_t vd;
+    if (!ghost_va_ok(veh) || MEM32(veh + 0xCu) != car) return;
+    rc_show(car, 0u);                                  /* out of the draw list first */
+    vd = MEM32(veh + 0x68u);
+    rc_vt0_delete(veh);
+    if (cfg && ghost_va_ok(MEM32(0x004D31CCu))) {
+        PUSH32(g_esp, cfg); PUSH32(g_esp, 0x00299A4Bu);
+        g_ecx = MEM32(0x004D31CCu); sub_000F1C30();
+        g_esp = esp0;
+    }
+    rc_vt0_delete(vd);
+    g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
+}
+
 static void rc_drop_all(void)
 {
     int r, k, n = 0;
     for (r = 0; r < RC_POOL; r++) {
-        if (s_rc[r].veh && rc_valid(r)) { rc_show(s_rc[r].car, 0u); n++; }
-        s_rc[r].veh = s_rc[r].car = 0; s_rc[r].slot = -1; s_rc[r].look = s_rc[r].owner = 0;
+        if (s_rc[r].veh && rc_valid(r)) { rc_destroy(s_rc[r].veh, s_rc[r].car, s_rc[r].cfg); n++; }
+        s_rc[r].veh = s_rc[r].car = s_rc[r].cfg = 0; s_rc[r].slot = -1; s_rc[r].look = s_rc[r].owner = 0;
     }
     for (k = 0; k < MC3_CARS; k++) s_ghosts.rc_slot[k] = 0;
-    if (s_ghosts.pc_state == 1u && ghost_va_ok(s_ghosts.pc_car)) { rc_show(s_ghosts.pc_car, 0u); n++; }
+    if (s_ghosts.pc_state == 1u && ghost_va_ok(s_ghosts.pc_car)) { rc_destroy(s_ghosts.pc_veh, s_ghosts.pc_car, s_pc_cfg); n++; }
     s_ghosts.pc_state = 0; s_ghosts.pc_car = s_ghosts.pc_veh = 0;
     s_rc_key[0] = s_rc_key[1] = s_rc_key[2] = 0;
-    if (n) fprintf(stderr, "[REALCAR] a load starts: %d real car(s) taken out of the level\n", n);
+    if (n) fprintf(stderr, "[REALCAR] a load starts: %d real car(s) destroyed\n", n);
 }
 
 /* ── The game's main heap: 47 MB on a 64 MB Xbox, more with a 128 MB window (tools_ram128.sh) ──────
