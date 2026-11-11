@@ -887,7 +887,12 @@
     let carVA = 0, rawPos = null, prev = null, myHeading = 0, calibrating = false, outliers = 0;
     // A position frame: 25 bytes, then the name (10), the country (2 letters, ISO 3166) and
     // the crew name (10). Older pages send and read only the name; the rest is optional.
-    const JUMP = 1200, NAMELEN = 10, CREWLEN = 10, MSGLEN = 25 + NAMELEN + 2 + CREWLEN + 8;   // reject glitch jumps > JUMP world units
+    const JUMP = 1200, NAMELEN = 10, CREWLEN = 10, CARLEN = 16, MSGLEN = 25 + NAMELEN + 2 + CREWLEN + 8 + CARLEN;   // reject glitch jumps > JUMP world units
+    const CAR_AT = 25 + NAMELEN + 2 + CREWLEN + 8;   // +55: the player's car (its name as the game's car list shows it), since 2026-11-11
+    // the car this player drives: the site's choice (?CAR=, kept as mc3.car), until the game itself says
+    const asCar = s => String(s || '').replace(/[^A-Za-z0-9 _.'-]/g, '').trim().slice(0, CARLEN);
+    let myCar = (() => { const q = new URLSearchParams(location.search).get('CAR'); if (q != null) { try { localStorage.setItem('mc3.car', asCar(q)); } catch (_) {} return asCar(q); }
+                         try { return asCar(localStorage.getItem('mc3.car')); } catch (_) { return ''; } })();
     const VEL_AT = 25 + NAMELEN + 2 + CREWLEN;     // +47: velocity x, z (world units/s), since 2026-11-11
     const GONE_MS = 5000;                          // a player not heard from for this long is gone
     // Who the player is to the others: name, country flag and crew, kept in this browser.
@@ -1248,6 +1253,7 @@
       for (let k = 0; k < 2; k++) dv.setUint8(25 + NAMELEN + k, myFlag.charCodeAt(k) || 0);
       for (let k = 0; k < CREWLEN; k++) dv.setUint8(27 + NAMELEN + k, myCrew.charCodeAt(k) || 0);
       dv.setFloat32(VEL_AT, vx, true); dv.setFloat32(VEL_AT + 4, vz, true);
+      for (let k = 0; k < CARLEN; k++) dv.setUint8(CAR_AT + k, myCar.charCodeAt(k) || 0);
       try { mc3net.send(new Uint8Array(dv.buffer)); } catch (_) {}
     }
     function onFrame(bytes) {
@@ -1270,6 +1276,7 @@
       o.h = dv.getFloat32(21, true); o.name = nm || ('P' + id.toString(16).slice(0, 4)); o.t = performance.now();
       const str = (at, n) => { let s = ''; for (let k = at; k < at + n && k < bytes.length; k++) { const c = dv.getUint8(k); if (c >= 32 && c < 127) s += String.fromCharCode(c); } return s; };
       o.cc = asFlag(str(25 + NAMELEN, 2)); o.crew = asCrew(str(27 + NAMELEN, CREWLEN));
+      if (bytes.length >= CAR_AT + CARLEN) o.car = asCar(str(CAR_AT, CARLEN));
       others.set(id, o);
       engineSync();                                            // straight to the game, not at the next repaint
     }
@@ -1326,7 +1333,8 @@
     return { others, calibrate, cal, w2c, uv, toggleMap, tagCam, tagText,
              setFlag(cc) { myFlag = asFlag(cc); fflag.value = myFlag; lsSet('mc3.flag', myFlag); showFlag(); },
              setCrew(c) { myCrew = asCrew(c); fcrew.value = myCrew; lsSet('mc3.crew', myCrew); },
-             get me() { return { name: myName, cc: myFlag, crew: myCrew }; },
+             get me() { return { name: myName, cc: myFlag, crew: myCrew, car: myCar }; },
+             setCar(c) { myCar = asCar(c); try { localStorage.setItem('mc3.car', myCar); } catch (_) {} },
              get carVA() { return carVA; }, setName(n) { myName = (String(n).replace(/[^A-Za-z0-9_ ]/g, '').slice(0, 10)) || 'Player'; fname.value = myName; try { localStorage.setItem('mc3.name', myName); } catch (_) {} },
              setMap(src) { mapReady = false; mapImg.src = src; }, get pos() { return prev; }, _id: myId,
              // the engine hook's state, for checking it: counters, the game's own arrow, what we sent it
