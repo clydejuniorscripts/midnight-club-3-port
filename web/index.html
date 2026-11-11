@@ -1664,6 +1664,7 @@
       }
       for (let i = 0, lost = 0; i < list.length + 2 && carName(row.text()) !== want && lost < 5; i++) { if (!(await stepCar(row))) lost++; }
       st.car = carName(row.text());
+      try { if (window.mc3ghost && mc3ghost.setCar) mc3ghost.setCar(st.car); } catch (_) {}   // what the others are told this player drives
       log('[CAR] driving the ' + st.car + (CAR_WANT ? ' (asked for ' + CAR_WANT + ')' : ''));
       for (let i = 0; i < 12 && movieVar('currentselection') !== 0; i++) { await mc3h.up(); await sl(250); }   // back to the top row, as before
     }
