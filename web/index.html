@@ -234,6 +234,20 @@
   addEventListener('keydown', e => { if (e.code === 'F9') { e.preventDefault(); const n = window.mc3report('F9');
     const s = document.getElementById('status'); if (s) s.textContent = 'problem report sent (' + n + ' lines)'; } }, true);
   addEventListener('pagehide', () => bootRepFlush(true));
+  // WebGL errors into the boot report (the engine builds with GL_TRACK_ERRORS=0, so nothing reads
+  // them): Firefox players saw the city stay black after the loading screen while the game drew
+  // it -- this names the failing call's error. The first 12, with the game mode at the time.
+  { let n = 0;
+    const iv = setInterval(() => {
+      let fc = 0; try { fc = Module._web_frame_count ? Module._web_frame_count() : 0; } catch (_) {}
+      if (!(fc > 30)) return;                                  // only once the game has its context (asking first would make one)
+      let gl = null; try { gl = document.getElementById('canvas').getContext('webgl2'); } catch (_) {}   // the game's own context
+      if (!gl) return;
+      const e = gl.getError();
+      if (e) { let m = -1; try { m = Module._web_game_mode(); } catch (_) {}
+        log('[GLERR] 0x' + e.toString(16) + ' (mode ' + m + ', frame ' + (Module._web_frame_count ? Module._web_frame_count() : '?') + ')');
+        if (++n >= 12) clearInterval(iv); }
+    }, 2000); }
   let pcrtcSeen = 0;
   function log(t) {
     if (bootLine) bootLine(t);
