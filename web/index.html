@@ -1683,6 +1683,12 @@
     // The menu's cursor is a variable of the Flash movie, "currentselection": the movie
     // keeps its variables as 16-byte entries { name, value, type (3 = number), previous }.
     const mem = () => { const base = Module._web_mem_base() >>> 0; return { base, u32: new Uint32Array(wasmMemory.buffer), u8: new Uint8Array(wasmMemory.buffer) }; };
+    // A view of guest lo..hi for scanning. Through mem() the indices are the guest addresses
+    // (0x80000000 and up: past 2^31), which the browser reads on a slow path -- measured
+    // 200-240 ms for 8 MB (and ~0.9 s in Brave) against 9 ms for the same 8 MB through a view
+    // that starts there; it made one Play Online wait 71 s on the Arcade screen.
+    const view16 = (lo, hi) => new Uint16Array(wasmMemory.buffer, (Module._web_mem_base() >>> 0) + lo, (hi - lo) >>> 1);
+    const view32 = (lo, hi) => new Uint32Array(wasmMemory.buffer, (Module._web_mem_base() >>> 0) + lo, (hi - lo) >>> 2);
     function isName(m, va, name) {
       if (!((va >= VA0 && va < VA1) || (va >= 0x10000 && va < 0x560000))) return false;   // heap, or the game's own image
       const p = m.base + va; for (let k = 0; k < name.length; k++) if (m.u8[p + k] !== name.charCodeAt(k)) return false;
@@ -1702,9 +1708,10 @@
         const now = performance.now();                    // looking for it reads the whole heap: not too often
         if (now - (st.cursorSought || 0) < 1200) return -1;
         st.cursorSought = now;
-        for (let i = (m.base + VA0) >>> 2, e = (m.base + VA1) >>> 2; i < e; i++) {
-          const v = m.u32[i]; if (v < VA0 || v >= VA1 || m.u32[i + 2] !== 3) continue;
-          const va = ((i << 2) - m.base) >>> 0;
+        const w = view32(VA0, VA1);                       // (small indices: see view32)
+        for (let j = 0, e = w.length - 3; j < e; j++) {
+          const v = w[j]; if (v < VA0 || v >= VA1 || w[j + 2] !== 3) continue;
+          const va = (VA0 + j * 4) >>> 0;
           if (cursorOk(m, va)) { st.cursorVA = va; break; }
         }
         if (!st.cursorVA) return -1;
@@ -1827,11 +1834,11 @@
     // (lo..hi: where to look; the label records have always been in LABELS0..LABELS1, but a run
     // where they weren't spent 71 s looking there -- arcadeToRoam also looks through it all)
     function carRow(lo = LABELS0, hi = LABELS1) {
-      let m; try { m = mem(); } catch (_) { return null; }
+      let m, w; try { m = mem(); w = view16(lo, hi); } catch (_) { return null; }
       const P = 0x50, one = 0x31;                     // 'P', '1'
-      for (let va = lo + 2; va < hi - 0x400; va += 2) {
-        const i = m.base + va;
-        if (m.u8[i] !== P || m.u8[i + 1] || m.u8[i + 2] !== one || m.u8[i + 3] || m.u8[i - 2] || m.u8[i - 1]) continue;
+      for (let j = 1, e = w.length - 0x200; j < e; j++) {
+        if (w[j] !== P || w[j + 1] !== one || w[j - 1]) continue;
+        const va = (lo + j * 2) >>> 0;
         const s = recText(m, va); if (!/^P1 [^:]{1,20}: \S/.test(s) || !isRecord(m, va, s.length)) continue;
         const prev = recText(m, va - REC); if (!/^Players: \d/.test(prev)) continue;
         let n = 0; while (n < 8 && /\S/.test(recText(m, va - REC * (n + 1))) && isRecord(m, va - REC * (n + 1), recText(m, va - REC * (n + 1)).length)) n++;
@@ -1974,10 +1981,12 @@
       c.va = 0;
       const now = performance.now(); if (now - c.sought < 1000) return null;   // looked recently: not there
       c.sought = now;
-      for (let i = (m.base + LABELS0) >>> 2, e = (m.base + VA1) >>> 2; i < e; i++) {
-        if (m.u32[i + 2] !== 3) continue;
-        const va = ((i << 2) - m.base) >>> 0;
-        if (ok(va)) { c.va = va; return m.u32[i + 1]; }
+      const w = view32(LABELS0, VA1);
+      for (let j = 0, e = w.length - 3; j < e; j++) {
+        if (w[j + 2] !== 3) continue;
+        const v = w[j]; if (!((v >= VA0 && v < VA1) || (v >= 0x10000 && v < 0x560000))) continue;   // a name pointer
+        const va = (LABELS0 + j * 4) >>> 0;
+        if (ok(va)) { c.va = va; return w[j + 1]; }
       }
       return null;
     }
@@ -2132,7 +2141,7 @@
                             : (tick % 24 === 2 ? scan(VA0, VA1) : scan(LABELS0, LABELS1));
       if (entered) startOnline();
     }, 125);
-    return { st, scan, startOnline, goOnline, claim, cursor, left, join, joinShow, joinHide, carRow, pickCar,
+    return { st, scan, startOnline, goOnline, claim, cursor, left, join, joinShow, joinHide, carRow, pickCar, movieVar,
              get cars() { return st.cars || []; } };   // the cars Arcade offered (names, in menu order)
   })();
 
