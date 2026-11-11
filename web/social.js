@@ -594,9 +594,11 @@
     let clockOff = 0;                                   // relay time - this browser's time (s)
     function clockAt(t) { if (t) clockOff = t - Date.now() / 1000; }
     const OPTS = () => { try { const o = window.mc3menu && mc3menu.raceOptions && mc3menu.raceOptions(); if (o && o.modes) return o; } catch (_) {}
-      return { modes: ['circuit', 'ordered', 'unordered', 'autocross', 'frenzy'], cities: ['San Diego', 'Atlanta', 'Detroit', 'Tokyo'], tracks: {} }; };
-    const MODEN = { circuit: 'Circuit', ordered: 'Ordered checkpoints', unordered: 'Unordered checkpoints', autocross: 'Autocross', frenzy: 'Frenzy', free: 'Free' };
-    const setText = st => (MODEN[st.mode] || st.mode) + ' · ' + st.city + (st.track ? ' · ' + st.track : '') + ' · ' + st.laps + ' lap' + (st.laps === 1 ? '' : 's') + (st.traffic ? ' · traffic' : '');
+      // what a new profile's Arcade offers first (Cruise / Capture The Flag / Paint, San Diego); the
+      // race types and other cities unlock through Career, so they come after
+      return { modes: ['cruise', 'ctf', 'paint', 'circuit', 'ordered', 'unordered', 'autocross', 'frenzy'], cities: ['San Diego', 'Atlanta', 'Detroit', 'Tokyo'], tracks: {} }; };
+    const MODEN = { cruise: 'Cruise', ctf: 'Capture The Flag', paint: 'Paint', circuit: 'Circuit', ordered: 'Ordered checkpoints', unordered: 'Unordered checkpoints', autocross: 'Autocross', frenzy: 'Frenzy', free: 'Free' };
+    const setText = st => (MODEN[st.mode] || st.mode) + ' · ' + st.city + (st.track ? ' · ' + st.track : '') + (/^(cruise|ctf|paint|free)$/.test(st.mode) ? '' : ' · ' + st.laps + ' lap' + (st.laps === 1 ? '' : 's')) + (st.traffic ? ' · traffic' : '');
     let raceStarted = null, raceMode = '';               // the race this page has driven into; how
     function onLobby(m) {
       clockAt(m.now);
@@ -697,7 +699,7 @@
       return h;
     }
     function raceForm(L) {
-      const o = OPTS(), st = L ? L.settings : { mode: 'circuit', city: o.cities[0], track: '', laps: 2, traffic: false };
+      const o = OPTS(), st = L ? L.settings : { mode: o.modes[0], city: o.cities[0], track: '', laps: 2, traffic: false };
       const sel = (id, list, v, name) => '<select id="' + id + '">' + list.map(x => '<option value="' + esc(x) + '"' + (x === v ? ' selected' : '') + '>' + esc(name ? name(x) : x) + '</option>').join('') + '</select>';
       const tracks = o.tracks && o.tracks[st.city];
       return '<div style="border:1px solid rgba(94,200,255,.35);border-radius:8px;padding:6px 8px;margin:6px 0">' +

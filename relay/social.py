@@ -680,7 +680,9 @@ lobbies = {}              # id -> lobby dict
 LOBBY_MAX = 8             # MC3 System Link holds 8
 COUNTDOWN = 5.0
 GONE_GRACE = 30.0
-MODES = ("circuit", "ordered", "unordered", "autocross", "frenzy", "free")
+# Arcade's modes: a new profile has only cruise / ctf (Capture The Flag) / paint in San Diego;
+# the race types unlock through Career (menu-drive session, 2026-11-11)
+MODES = ("cruise", "ctf", "paint", "circuit", "ordered", "unordered", "autocross", "frenzy", "free")
 CITIES = ("San Diego", "Atlanta", "Detroit", "Tokyo")
 
 
@@ -692,7 +694,7 @@ def lobby_of(pid):
 
 
 def _settings(a, old=None):
-    o = dict(old or {"mode": "circuit", "city": "San Diego", "track": "", "laps": 2, "traffic": False})
+    o = dict(old or {"mode": "cruise", "city": "San Diego", "track": "", "laps": 2, "traffic": False})
     if a.get("mode") in MODES: o["mode"] = a["mode"]
     if a.get("city") in CITIES: o["city"] = a["city"]
     if "track" in a: o["track"] = _clean(a.get("track"), 32, r"[^A-Za-z0-9_ '.&-]")
@@ -882,7 +884,7 @@ async def http_leaderboard(request):
         rows = db.q("SELECT mode, city, track, laps, COUNT(*) n, MIN(ms) best FROM results GROUP BY mode, city, track, laps ORDER BY n DESC LIMIT 100")
         return web.json_response([dict(r) for r in rows], headers=CORS)
     rows = db.q("SELECT pid, name, MIN(ms) ms, car, t FROM results WHERE mode=? AND city=? AND track=? AND laps=? GROUP BY pid ORDER BY ms LIMIT 50",
-                q.get("mode", "circuit"), q.get("city", "San Diego"), q.get("track", ""), int(q.get("laps", 2) or 2))
+                q.get("mode", "cruise"), q.get("city", "San Diego"), q.get("track", ""), int(q.get("laps", 2) or 2))
     return web.json_response([{"rank": i + 1, "name": r["name"], "ms": r["ms"], "car": r["car"], "t": r["t"]} for i, r in enumerate(rows)], headers=CORS)
 
 
