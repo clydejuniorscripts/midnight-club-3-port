@@ -149,6 +149,9 @@
         case 'lobbies': lobbyList = m.list || []; clockAt(m.now); renderPanel(); break;
         case 'lobby': onLobby(m); break;
         case 'results': onResults(m); break;
+        case 'meets': meetList = m.list || []; clockAt(m.now); renderPanel(); break;
+        case 'meet': onMeet(m.m); break;
+        case 'rooms': roomList = m.list || []; renderPanel(); break;
       }
     }
     // ?CREW= from the site: join that crew if this player isn't in one (it must be open)
@@ -207,6 +210,7 @@
       while (linesEl.children.length > 40) linesEl.firstChild.remove();
     }
     function chatLine(m) {
+      if (m.from && blocked.has(m.from.pid)) return;
       const c = CH[m.ch] || CH.room;
       addLine('<span class="ch" style="color:' + c.color + '">' + c.label + '</span>' + who(m.from) + ': <span style="font-weight:400">' + esc(m.text) + '</span>');
     }
@@ -326,6 +330,9 @@
       if (V && V.hear && V.ctx && V.ctx.state !== 'running') h += '<div class="note err">Sound is waiting for a click or key press.</div>';
       if (V && V.on) h += '<div class="row"><span class="dim">mic</span><span class="meter"><i id="sxMeter"></i></span></div>';
       if (V && V.err) h += '<div class="note err">' + esc(V.err) + '</div>';
+      h += playersHtml();
+      h += roomHtml();
+      h += meetHtml();
       h += racesHtml();
       h += friendsHtml();
       h += quickHtml();
@@ -342,7 +349,7 @@
       if (op === 'qedit') { quickEdit = !quickEdit; renderPanel(); return; }
       if (op === 'qreset') { QUICK = QDEF.slice(); lsSet('mc3.quick', ''); renderPanel(); return; }
       if (op === 'pfold' || op === 'punfold') { panelMin = op === 'pfold'; lsSet('mc3.panelmin', panelMin ? '1' : ''); renderPanel(); return; }
-      if (cloudClick(op) || friendClick(op, b) || raceClick(op, b) || helpClick(op)) return;
+      if (cloudClick(op) || friendClick(op, b) || raceClick(op, b) || helpClick(op) || peopleClick(op, b)) return;
       if (op === 'claim' || op === 'unclaim') say({ t: 'claim', on: op === 'claim' });
       else if (op === 'create') { const t = (panel.querySelector('#sxTag').value || '').trim(); crewOp('create', { tag: t, open: !panel.querySelector('#sxInv').checked }); }
       else if (op === 'join' || op === 'decline') crewOp(op, { tag: b.dataset.tag });
@@ -437,6 +444,7 @@
         if (!this.hear || !hasCodecs || buf.length < 8) return;
         const ctx = this.audio(), dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
         const ch = CHB[buf[2]] || 'room', g = dv.getUint32(3, true), now = performance.now();
+        if (blocked.size) { const r = [...roster.values()].find(x => (x.gid >>> 0) === g); if (r && blocked.has(r.pid)) return; }
         let s = this.spk.get(g);
         if (!s) {
           s = { gain: ctx.createGain(), next: 0, last: 0, ch, ts: 0 };
@@ -595,7 +603,7 @@
       // race types and other cities unlock through Career, so they come after
       return { modes: ['cruise', 'ctf', 'paint', 'circuit', 'ordered', 'unordered', 'autocross', 'frenzy'], cities: ['San Diego', 'Atlanta', 'Detroit', 'Tokyo'], tracks: {} }; };
     const MODEN = { cruise: 'Cruise', ctf: 'Capture The Flag', paint: 'Paint', circuit: 'Circuit', ordered: 'Ordered checkpoints', unordered: 'Unordered checkpoints', autocross: 'Autocross', frenzy: 'Frenzy', free: 'Free' };
-    const setText = st => (MODEN[st.mode] || st.mode) + ' · ' + st.city + (st.track ? ' · ' + st.track : '') + (/^(cruise|ctf|paint|free)$/.test(st.mode) ? '' : ' · ' + st.laps + ' lap' + (st.laps === 1 ? '' : 's')) + (st.traffic ? ' · traffic' : '');
+    const setText = st => (MODEN[st.mode] || st.mode) + ' · ' + st.city + (st.track ? ' · ' + st.track : '') + (/^(cruise|ctf|paint|free)$/.test(st.mode) ? '' : ' · ' + st.laps + ' lap' + (st.laps === 1 ? '' : 's')) + (st.traffic ? ' · traffic' : '') + (st.cls ? ' · class ' + st.cls + ' cars' : '');
     let raceStarted = null, raceMode = '';               // the race this page has driven into; how
     function onLobby(m) {
       clockAt(m.now);
@@ -610,6 +618,10 @@
       if (myLobby && myLobby.state === 'open' && raceStarted) leaveRaceRoom();
       renderPanel(); renderCountdown();
     }
+    // the car this player drives and its class (mc3menu.carClass, from the game's car table), for
+    // the lobby's class lock: sent while in a lobby, the relay keeps only changes
+    function carClass(car) { try { return car && window.mc3menu && mc3menu.carClass ? (mc3menu.carClass(car) || '') : ''; } catch (_) { return ''; } }
+    setInterval(() => { if (myLobby && myLobby.state === 'open') { const car = ghost.me.car || ''; say({ t: 'lobby', op: 'car', car, cls: carClass(car) }); } }, 2000);
     function startRace(L) {
       raceStarted = L.race;
       if ((net.room || 'mc3') !== L.room) net.join(L.room);          // the racers' own virtual LAN
@@ -668,9 +680,12 @@
         const host = L.host === pid, meM = L.members.find(x => x.pid === pid) || {};
         h += '<div class="row"><b style="color:#5ec8ff">' + esc(L.name) + '</b>' + (L.locked ? ' 🔒' : '') + '<span class="dim">' + L.members.length + '/' + L.max +
              (L.who !== 'all' ? ' · ' + (L.who === 'friends' ? "host's friends" : "host's crew") : '') + ' · ' + esc(L.state) + '</span></div>';
-        h += '<div class="dim" style="color:#cfd6de">' + esc(setText(L.settings)) + '</div>';
+        h += '<div class="dim" style="color:#cfd6de">' + esc(setText(L.settings)) + '</div>' +
+             '<div class="dim">Ghost race (no contact): everyone online is a ghost, so nobody can ram you.</div>';
         for (const m of L.members) h += '<div class="mem"><span class="dot' + (m.online ? ' on' : '') + '"></span><span class="nm">' + flagImg(m.cc) +
           (m.crew ? '<span style="color:#ffb300">[' + esc(m.crew) + ']</span> ' : '') + esc(m.name) + (m.pid === L.host ? ' <span style="color:#ffcf7a">host</span>' : '') +
+          (m.car ? ' <span class="dim">· ' + esc(m.car) + (m.cls ? ' (' + esc(m.cls) + ')' : '') + '</span>' : '') +
+          (L.settings.cls && m.cls && m.cls !== L.settings.cls ? ' <span style="color:#ff7a6b">wrong class</span>' : '') +
           (m.pid === L.host ? '' : m.ready ? ' <span style="color:#7dffa0">✓ ready</span>' : ' <span class="dim">not ready</span>') + '</span>' +
           (host && m.pid !== pid && L.state === 'open' ? '<button data-op="rkick" data-pid="' + m.pid + '" title="Take out of the lobby">✕</button>' : '') + '</div>';
         if (L.state === 'open') {
@@ -720,6 +735,7 @@
         '<div class="row">' + sel('rfMode', o.modes, st.mode, x => MODEN[x] || x) + sel('rfCity', o.cities, st.city) + '</div>' +
         '<div class="row">' + (tracks && tracks.length ? sel('rfTrack', tracks, st.track) : '<input id="rfTrack" maxlength="32" placeholder="Track (optional)" value="' + esc(st.track) + '" style="flex:1;min-width:0">') +
         '<span class="dim">laps</span><input id="rfLaps" type="number" min="1" max="10" value="' + st.laps + '" style="width:46px"></div>' +
+        '<div class="row"><span class="dim">cars</span>' + sel('rfCls', ['', 'D', 'C', 'B', 'A'], st.cls || '', x => x ? 'class ' + x + ' only' : 'any class') + '</div>' +
         '<div class="row"><label class="dim"><input type="checkbox" id="rfTraffic"' + (st.traffic ? ' checked' : '') + '> traffic</label>' +
         sel('rfWho', ['all', 'friends', 'crew'], L ? L.who : 'all', x => x === 'all' ? 'anyone can join' : x === 'friends' ? 'my friends only' : 'my crew only') + '</div>' +
         '<div class="row"><input id="rfPw" maxlength="32" placeholder="Password (optional)" autocomplete="off" style="flex:1;min-width:0"><span class="dim">max</span>' +
@@ -729,7 +745,7 @@
     function formVals() {
       const v = id => { const e = panel.querySelector('#' + id); return e ? (e.type === 'checkbox' ? e.checked : e.value) : undefined; };
       return { name: v('rfName'), mode: v('rfMode'), city: v('rfCity'), track: v('rfTrack') || '', laps: +v('rfLaps') || 2, traffic: !!v('rfTraffic'),
-               who: v('rfWho'), password: v('rfPw') || '', max: +v('rfMax') || 8 };
+               who: v('rfWho'), password: v('rfPw') || '', max: +v('rfMax') || 8, cls: v('rfCls') || '' };
     }
     function raceClick(op, b) {
       const lob = (o, a) => say(Object.assign({ t: 'lobby', op: o }, a || {}));
@@ -748,6 +764,100 @@
       return true;
     }
     panel.addEventListener('change', e => { if (e.target.id === 'sxHideLocked') { hideLocked = e.target.checked; lsSet('mc3.hidelocked', hideLocked ? '1' : ''); renderPanel(); } });
+
+    // ── Players here: report, add a friend, block (this browser only) ───────────────────────
+    let blocked = new Set((() => { try { return JSON.parse(lsGet('mc3.blocked') || '[]'); } catch (_) { return []; } })());
+    let reportFor = null, peopleNote = '';
+    const saveBlocked = () => lsSet('mc3.blocked', JSON.stringify([...blocked].slice(-500)));
+    function playersHtml() {
+      const L = [...roster.values()];
+      let h = '<h3 class="sec">PLAYERS HERE <span class="dim" style="letter-spacing:0">' + (L.length + 1) + '</span></h3>';
+      if (!L.length) return h + '<div class="dim">Nobody else in this room right now.</div>';
+      const fr = new Set((friends.list || []).map(f => f.pid));
+      const near = L.map(r => [r, dist(r)]).sort((a, b) => (a[1] == null ? 1e9 : a[1]) - (b[1] == null ? 1e9 : b[1]));
+      for (const [r, d] of near.slice(0, 40)) {
+        h += '<div class="mem"><span class="nm">' + flagImg(r.cc) + (r.crew ? '<span style="color:#ffb300">[' + esc(r.crew) + ']</span> ' : '') + esc(r.name) +
+             (d != null ? ' <span class="dim">' + Math.round(d) + ' m</span>' : '') + (blocked.has(r.pid) ? ' <span class="dim">blocked</span>' : '') + '</span>' +
+             (fr.has(r.pid) ? '' : '<button data-op="padd" data-pid="' + r.pid + '" title="Add as a friend">+</button>') +
+             '<button data-op="pblock" data-pid="' + r.pid + '" title="' + (blocked.has(r.pid) ? 'Unblock' : 'Block: no chat or voice from them, here') + '">' + (blocked.has(r.pid) ? '↺' : '🚫') + '</button>' +
+             '<button data-op="prep" data-pid="' + r.pid + '" title="Report to the host">⚑</button></div>';
+        if (reportFor === r.pid) h += '<div style="border:1px solid rgba(255,122,107,.45);border-radius:8px;padding:6px 8px;margin:4px 0">' +
+          '<div class="row"><span>Report ' + esc(r.name) + ':</span><select id="prWhy">' + [['cheating', 'Cheating'], ['abuse', 'Abuse / harassment'], ['spam', 'Spam'], ['griefing', 'Griefing'], ['name', 'Bad name'], ['other', 'Other']]
+            .map(([v, l]) => '<option value="' + v + '">' + l + '</option>').join('') + '</select></div>' +
+          '<div class="row"><input id="prText" maxlength="200" placeholder="What happened? (optional)" style="flex:1;min-width:0"></div>' +
+          '<div class="row"><button data-op="psend" data-pid="' + r.pid + '">Send report</button><button data-op="pcancel">Cancel</button></div>' +
+          '<div class="dim">The host gets it with where they drove the last 20 seconds.</div></div>';
+      }
+      if (peopleNote) h += '<div class="note">' + esc(peopleNote) + '</div>';
+      return h;
+    }
+    function peopleClick(op, b) {
+      const id = b.dataset.pid;
+      if (op === 'padd') say({ t: 'friend', op: 'add', pid: id });
+      else if (op === 'pblock') { if (blocked.has(id)) blocked.delete(id); else blocked.add(id); saveBlocked(); peopleNote = blocked.has(id) ? 'Blocked: you won\'t see their chat or hear them (this browser only).' : 'Unblocked.'; renderPanel(); }
+      else if (op === 'prep') { reportFor = reportFor === id ? null : id; renderPanel(); }
+      else if (op === 'pcancel') { reportFor = null; renderPanel(); }
+      else if (op === 'psend') { say({ t: 'report', pid: id, why: (panel.querySelector('#prWhy') || {}).value, text: (panel.querySelector('#prText') || {}).value || '' }); reportFor = null; renderPanel(); }
+      else if (op === 'rmgo') { const v = (panel.querySelector('#sxRoom').value || '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24); if (v) goRoom(v); }
+      else if (op === 'rmjoin') goRoom(b.dataset.room);
+      else if (op === 'rmmain') goRoom(Q.get('ROOM') || 'mc3');
+      else if (op === 'mpost') {
+        const place = (panel.querySelector('#mtPlace').value || '').trim(), mins = +panel.querySelector('#mtMins').value || 0;
+        if (!place) { meetNote = 'Say where.'; renderPanel(); return true; }
+        say({ t: 'meet', place, mins }); meetForm = false; renderPanel();
+      }
+      else if (op === 'mform') { meetForm = !meetForm; renderPanel(); }
+      else if (op === 'mcancel') say({ t: 'meet', op: 'cancel', id: b.dataset.id });
+      else if (op === 'mgo') { const m = meetList.find(x => x.id === b.dataset.id); if (m && m.x != null) { guide = { pid: '', gid: 0, name: m.place, x: m.x, z: m.z, t: performance.now() }; window.mc3ghost.toggleMap(false); sysLine('Meet-up "' + m.place + '" is on your screen: follow the marker.'); } }
+      else return false;
+      return true;
+    }
+
+    // ── Room: leave this free-roam room or go to another, without driving away ────────────
+    // A room is one relay room: its own players, chat, meet-ups and lobbies list. The game keeps
+    // running; only who you see changes. Race rooms (race-...) are left to the lobbies.
+    let roomList = [], roomAsk = 0;
+    function goRoom(r) {
+      if (!r || r === (net.room || 'mc3')) return;
+      if (myLobby) say({ t: 'lobby', op: 'leave' });
+      net.join(r); sysLine('Moved to room "' + r + '".'); log('[SOCIAL] room ' + r);
+      setTimeout(() => say({ t: 'rooms' }), 3500);
+    }
+    function roomHtml() {
+      if (performance.now() - roomAsk > 8000) { roomAsk = performance.now(); say({ t: 'rooms' }); }
+      const here = net.room || 'mc3', main = Q.get('ROOM') || 'mc3';
+      let h = '<h3 class="sec">ROOM</h3><div class="row">You are in <b style="color:#ffcf7a">' + esc(here) + '</b>' + (here !== main ? '<button data-op="rmmain">Back to ' + esc(main) + '</button>' : '') + '</div>';
+      const others = roomList.filter(r => r.id !== here).slice(0, 8);
+      for (const r of others) h += '<div class="mem"><span class="nm">' + esc(r.id) + ' <span class="dim">' + r.n + ' player' + (r.n === 1 ? '' : 's') + '</span></span><button data-op="rmjoin" data-room="' + esc(r.id) + '">Go</button></div>';
+      h += '<div class="row"><input id="sxRoom" maxlength="24" placeholder="Another room (name)" style="flex:1;min-width:0"><button data-op="rmgo">Go</button></div>';
+      return h;
+    }
+
+    // ── Meet-ups: "meet at <place> in N minutes", for everyone in the room until it expires ──
+    // Posted at where the poster is now (the relay takes their position); shown as a chat line, in
+    // this list and as a marker on the M map; Go puts the guide arrow on it.
+    let meetList = [], meetForm = false, meetNote = '';
+    function onMeet(m) {
+      if (!m || blocked.has(m.pid)) return;
+      const when = Math.max(0, Math.round((m.at - (Date.now() / 1000 + clockOff)) / 60));
+      addLine('<span class="ch" style="color:#ffd84a">MEET</span><b>' + esc(m.name) + '</b>: meet at <b>' + esc(m.place) + '</b> ' + (when ? 'in ' + when + ' min' : 'now') +
+              (m.x != null ? ' <span style="font-size:10px;color:#9aa6b3">(on your map: M)</span>' : ''), '#ffe9a0');
+    }
+    function meetHtml() {
+      const now = Date.now() / 1000 + clockOff, L = meetList.filter(m => m.until > now && !blocked.has(m.pid));
+      let h = '<h3 class="sec">MEET-UPS</h3>';
+      for (const m of L) {
+        const mins = Math.round((m.at - now) / 60);
+        h += '<div class="mem"><span class="nm"><b style="color:#ffd84a">' + esc(m.place) + '</b> <span class="dim">' + (mins > 0 ? 'in ' + mins + ' min' : 'now') + ' · ' + esc(m.name) + '</span></span>' +
+             (m.x != null ? '<button data-op="mgo" data-id="' + m.id + '">Go</button>' : '') + (m.pid === pid ? '<button data-op="mcancel" data-id="' + m.id + '">✕</button>' : '') + '</div>';
+      }
+      if (meetForm) h += '<div class="row"><input id="mtPlace" maxlength="60" placeholder="Where? (e.g. the pier)" style="flex:1;min-width:0"><span class="dim">in</span>' +
+        '<input id="mtMins" type="number" min="0" max="180" value="10" style="width:52px"><span class="dim">min</span></div>' +
+        '<div class="row"><button data-op="mpost">Post</button><button data-op="mform">Cancel</button></div><div class="dim">The marker goes where you are now.</div>';
+      else h += '<div class="row"><button data-op="mform">Post a meet-up</button>' + (L.length ? '' : '<span class="dim">none posted</span>') + '</div>';
+      if (meetNote) { h += '<div class="note err">' + esc(meetNote) + '</div>'; meetNote = ''; }
+      return h;
+    }
 
     // ── Help: send a report / download the log ───────────────────────────────────────────
     // The report is the F9 snapshot (mc3report: the last 400 log lines go to the host), with the
@@ -797,6 +907,7 @@
       renderPanel();
     }
     function onPm(m) {
+      if (m.from && m.from.pid !== pid && blocked.has(m.from.pid)) return;
       const mine = m.from.pid === pid, other = mine ? friends.list.find(f => f.pid === m.to) : m.from;
       if (!mine) { lastPm = { pid: m.from.pid, name: m.from.name }; if (!pmTo) pmTo = lastPm; }
       addLine('<span class="ch" style="color:' + CH.pm.color + '">' + (mine ? 'TO ' + esc(other ? other.name : '?') : 'PM') + '</span>' +
@@ -888,13 +999,21 @@
     (function drawFriends() {
       requestAnimationFrame(drawFriends);
       const mapCv = host && host.querySelector('canvas');
-      if (!mapCv || !mapOpen() || !friendByGid.size) { fov.style.setProperty('display', 'none', 'important'); return; }
+      const nowS = Date.now() / 1000 + clockOff, mts = meetList.filter(m => m.x != null && m.until > nowS && !blocked.has(m.pid));
+      if (!mapCv || !mapOpen() || (!friendByGid.size && !mts.length)) { fov.style.setProperty('display', 'none', 'important'); return; }
       const r = mapCv.getBoundingClientRect(); if (!r.width) return;
       if (fov.width !== Math.round(r.width) || fov.height !== Math.round(r.height)) { fov.width = Math.round(r.width); fov.height = Math.round(r.height); }
       // !important: the page's own rules stretch every canvas
       for (const [k, v] of [['display', 'block'], ['left', r.left + 'px'], ['top', r.top + 'px'], ['width', r.width + 'px'], ['height', r.height + 'px']]) fov.style.setProperty(k, v, 'important');
       const x = fov.getContext('2d'); x.clearRect(0, 0, fov.width, fov.height);
       const now = performance.now();
+      for (const m of mts) {                                // meet-ups: a yellow pin with the place
+        const [u, v] = ghost.uv(m.x, m.z), px = u * fov.width, py = v * fov.height;
+        x.fillStyle = '#ffd84a'; x.strokeStyle = '#000'; x.lineWidth = 2.5;
+        x.beginPath(); x.arc(px, py - 14, 8, 0, 7); x.moveTo(px - 6, py - 9); x.lineTo(px, py); x.lineTo(px + 6, py - 9); x.fill(); x.stroke();
+        x.font = '700 12px Verdana'; x.textAlign = 'center'; x.lineWidth = 3; x.strokeStyle = 'rgba(0,0,0,.85)';
+        x.strokeText(m.place, px, py - 26); x.fillText(m.place, px, py - 26);
+      }
       for (const [g, f] of friendByGid) {
         const o = ghost.others.get(g); if (!o || now - o.t > 5000) continue;
         const [u, v] = ghost.uv(o.sx ?? o.x, o.sz ?? o.z), px = u * fov.width, py = v * fov.height;

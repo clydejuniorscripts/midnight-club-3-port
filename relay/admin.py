@@ -14,6 +14,8 @@ Windows on the host:
     python admin.py mute Bob 30 "spam"           no chat or voice for 30 minutes (0 = until unmuted)
     python admin.py unmute Bob
     python admin.py unclaim Bob                  free a claimed name
+    python admin.py reports                      players' reports about others (also in a browser on
+                                                 the host: http://127.0.0.1:8090/admin/reports)
 
     --relay http://127.0.0.1:8090                another relay
 """
@@ -94,6 +96,10 @@ def main(argv):
         print("muted", pid)
     elif cmd == "unmute":
         pid = who(rest[0]); call("unmute", pid=pid); print("unmuted", pid)
+    elif cmd == "reports":
+        for r in call("reports"):
+            moves = " ".join("%.0f,%.0f" % (p[1], p[2]) for p in r["trail"][-6:])
+            print(f"#{r['id']:<4} {when(r['t'])}  {r['about_name']:<10} {r['about']}  {r['why']:<9} {r['text']!r}  from {r['frm_name']}  [{moves}]")
     elif cmd == "unclaim":
         call("unclaim", name=rest[0]); print("freed the name", rest[0])
     else:

@@ -322,6 +322,58 @@ async def main():
         await sess.post(f"{H}/admin/mute", json={"pid": v1.pid, "minutes": 5}); await asyncio.sleep(2.1)
         v2.msgs.clear(); await v1.soc.send_bytes(b"VX" + bytes([0]) + b"muted"); await asyncio.sleep(0.2)
         check(not vx(v2), "a muted player's voice goes nowhere")
+
+        # 12. class lock; the host leaving mid-race
+        k1, k2, k3 = P("Kai"), P("Kim"), P("Kip")
+        for q in (k1, k2, k3): await q.open(sess, base, lan=False)
+        await asyncio.sleep(0.1)
+        await k1.say(t="lobby", op="create", name="B only", cls="B"); await asyncio.sleep(0.5)
+        lid = [x for x in k2.got(t="lobbies")[-1]["list"] if x["name"] == "B only"][0]["id"]
+        check([x for x in k2.got(t="lobbies")[-1]["list"] if x["id"] == lid][0]["settings"]["cls"] == "B", "class lock in the lobby list")
+        for q in (k2, k3): await q.say(t="lobby", op="join", id=lid)
+        await k2.say(t="lobby", op="car", car="Jetta", cls="D"); await asyncio.sleep(0.1)
+        await k2.say(t="lobby", op="ready", on=True); await asyncio.sleep(0.1)
+        check(any("class B" in (m.get("text") or "") for m in k2.got(t="err")), "ready refused with a car of another class")
+        await k2.say(t="lobby", op="car", car="GTO", cls="B"); await k2.say(t="lobby", op="ready", on=True)
+        await k3.say(t="lobby", op="ready", on=True); await asyncio.sleep(0.1)
+        lm = k1.got(t="lobby")[-1]
+        check(all(m["ready"] for m in lm["members"] if m["pid"] != k1.pid) and [m for m in lm["members"] if m["pid"] == k2.pid][0]["cls"] == "B",
+              "ready with the right class; car and class shown")
+        await k1.say(t="lobby", op="start"); await asyncio.sleep(5.4)
+        await k2.say(t="lobby", op="result", ms=60000, pos=1); await k3.say(t="lobby", op="result", ms=61000, pos=2); await asyncio.sleep(0.1)
+        await k1.say(t="lobby", op="leave"); await asyncio.sleep(0.5)
+        check(any("hosts the race now" in (m.get("text") or "") for m in k2.got(t="sys")), "host leaves mid-race: the others are told who hosts")
+        check(k2.got(t="results") and k2.got(t="lobby")[-1]["host"] == k2.pid, "the race still ends with results for those left")
+
+        # 13. reports
+        x1, x2 = P("Rep"), P("Bad")
+        await x1.open(sess, base); await x2.open(sess, base); await asyncio.sleep(0.1)
+        for k in range(3):
+            await x2.lan.send_bytes(ghst(x2.gid, 100.0 + k * 300, 0.0)); await asyncio.sleep(1.05)
+        await x1.say(t="report", pid=x2.pid, why="cheating", text="teleporting around"); await asyncio.sleep(0.15)
+        check(any("Report sent" in (m.get("text") or "") for m in x1.got(t="sys")), "report accepted")
+        rr = await (await sess.get(f"{H}/admin/reports")).json()
+        check(rr and rr[0]["about"] == x2.pid and rr[0]["why"] == "cheating" and len(rr[0]["trail"]) >= 3, f"report kept with the last positions: {rr[0]['trail'] if rr else None}")
+        r = await sess.get(f"{H}/admin/reports?html=1"); txt = await r.text()
+        check(r.status == 200 and "teleporting around" in txt, "reports page for the host")
+        r = await sess.get(f"{H}/admin/reports", headers={"Cf-Connecting-Ip": "1.2.3.4"}); check(r.status == 403, "reports refused through the tunnel")
+
+        # 14. meet-ups and the room list
+        y1, y2, y3 = P("Mia"), P("Max"), P("Moe")
+        await y1.open(sess, base); await y2.open(sess, base); await y3.open(sess, base, room="else", lan=False); await asyncio.sleep(0.1)
+        await y1.lan.send_bytes(ghst(y1.gid, 12.0, 34.0)); await asyncio.sleep(0.1)
+        await y1.say(t="meet", place="the pier", mins=10); await asyncio.sleep(0.15)
+        mm = y2.got(t="meets")[-1]["list"]
+        check(mm and mm[0]["place"] == "the pier" and abs(mm[0]["x"] - 12) < 0.1 and mm[0]["at"] > time.time() + 590, f"meet-up reaches the room, at my position: {mm}")
+        check(y2.got(t="meet") and not y3.got(t="meet"), "only this room is told")
+        mid = mm[0]["id"]
+        await y2.say(t="meet", op="cancel", id=mid); await asyncio.sleep(0.1)
+        check(y2.got(t="meets")[-1]["list"], "someone else can't cancel it")
+        await y1.say(t="meet", op="cancel", id=mid); await asyncio.sleep(0.1)
+        check(not y2.got(t="meets")[-1]["list"], "the poster can")
+        await y1.say(t="rooms"); await asyncio.sleep(0.1)
+        rl = {r["id"]: r["n"] for r in y1.got(t="rooms")[-1]["list"]}
+        check(rl.get("mc3", 0) >= 2 and rl.get("else") == 1, f"room list with counts: {rl}")
     await srv.close()
     print("SUMMARY", "OK" if not fails else f"{fails} FAILED")
 
