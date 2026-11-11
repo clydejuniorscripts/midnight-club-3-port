@@ -933,6 +933,7 @@ void sub_0006DFB0(void)
  * pc_req 1 builds it, 2 parks it for good. Stage 2 drives it from a player's positions. */
 extern void sub_0029C6D0(void);
 extern void sub_0029D090(void);
+extern void sub_0029CF30(void);
 extern void sub_0029C720(void);
 extern void sub_000EC950(void);
 extern void sub_000885C0(void);
@@ -948,10 +949,12 @@ static uint32_t pc_build(void)
     if (!ghost_va_ok(record)) return 0xE2u;
     fac = (g_esp - 0x600u) & ~0xFu;      /* the factory object, on this thread's stack like the game's */
     g_esp = fac - 0x20u;
-    PUSH32(g_esp, 0xFFFFFFFFu);          /* no controller */
+    /* as the showroom (sub_00125560) builds a car at runtime: (name, 0, slot 0, record, 1,
+     * controller 0), its texture dictionaries for the build, and its build step sub_0029CF30 */
+    PUSH32(g_esp, 0u);                   /* controller 0, as the showroom */
     PUSH32(g_esp, 1u);                   /* flag (setup entry +0x18 set) */
     PUSH32(g_esp, record);
-    PUSH32(g_esp, s_ghosts.pc_slot ? s_ghosts.pc_slot : 1u);   /* slot: not the local player's (7 crashed) */
+    PUSH32(g_esp, s_ghosts.pc_slot);     /* slot: 0 as the showroom (pc_slot to try others) */
     PUSH32(g_esp, 0u);
     PUSH32(g_esp, record + 0xE3u);       /* the car's name, as the record has it */
     PUSH32(g_esp, 0x00292341u);
@@ -963,9 +966,31 @@ static uint32_t pc_build(void)
         fprintf(stderr, "[REALCAR] factory after setup: vtbl %08X name '%s' +54 %08X +E8 %08X +EC %08X\n",
                 MEM32(fac), nm, MEM32(fac + 0x54u), MEM32(fac + 0xE8u), MEM32(fac + 0xECu));
     }
-    g_esp = fac - 0x20u;
-    PUSH32(g_esp, 0x0029234Au);
-    g_ecx = fac; sub_0029D090();
+    {   /* the showroom's texture dictionaries ([0x4F3930] +0x14/+0x18/+0x1C) for the build, the
+         * city's put back after -- loading the car into the city's own dictionary blacked out its
+         * textures (stage 1, second try). Only if they exist here (they belong to the garage). */
+        uint32_t ctx = MEM32(0x4F3930u), d0 = 0, d1 = 0, d2 = 0, s0, s1, s2;
+        int swap = 0;
+        if (ghost_va_ok(ctx)) { d0 = MEM32(ctx + 0x14u); d1 = MEM32(ctx + 0x18u); d2 = MEM32(ctx + 0x1Cu); }
+        swap = ghost_va_ok(d0) && ghost_va_ok(d1) && ghost_va_ok(d2);
+        fprintf(stderr, "[REALCAR] dictionaries: ctx %08X -> %08X %08X %08X (city %08X %08X %08X)%s\n",
+                ctx, d0, d1, d2, MEM32(0x4D0780u), MEM32(0x4D08D8u), MEM32(0x4D09F8u), swap ? "" : " -- not usable: no build");
+        if (!swap) {
+            g_esp = fac - 0x20u; PUSH32(g_esp, 0x002923C3u); g_ecx = fac; sub_0029C720();
+            g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
+            return 0xE5u;
+        }
+        s0 = MEM32(0x4D0780u); s1 = MEM32(0x4D08D8u); s2 = MEM32(0x4D09F8u);
+        MEM32(0x4D0780u) = d0; MEM32(0x4D078Cu) = s0;
+        MEM32(0x4D08D8u) = d1; MEM32(0x4D08DCu) = s1;
+        MEM32(0x4D09F8u) = d2; MEM32(0x4D09E4u) = s2;
+        g_esp = fac - 0x20u;
+        PUSH32(g_esp, 0x001255EEu);
+        g_ecx = fac; sub_0029CF30();
+        MEM32(0x4D0780u) = s0; MEM32(0x4D078Cu) = 0;
+        MEM32(0x4D08D8u) = s1; MEM32(0x4D08DCu) = 0;
+        MEM32(0x4D09F8u) = s2; MEM32(0x4D09E4u) = 0;
+    }
     fprintf(stderr, "[REALCAR] factory after build: eax %08X +44 %08X +48 %08X +4C %08X +50 %08X +E0 %02X\n",
             g_eax, MEM32(fac + 0x44u), MEM32(fac + 0x48u), MEM32(fac + 0x4Cu), MEM32(fac + 0x50u), MEM8(fac + 0xE0u));
     /* it returns the vehicle through a tail call to sub_0032CE70 (eax = [this + 0x44]), which
@@ -977,6 +1002,7 @@ static uint32_t pc_build(void)
     g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
     if (!ghost_va_ok(veh)) return 0xE3u;
     s_ghosts.pc_veh = veh;
+    MEM8(veh + 0x5Eu) = 1;               /* AI: not the local player's car (slot 0 with 0 here: 30 -> 3.7 fps) */
     s_ghosts.pc_car = MEM32(veh + 0xCu);
     if (!ghost_va_ok(s_ghosts.pc_car)) return 0xE4u;
     /* out of the physics and the driving update, then drawn again */
