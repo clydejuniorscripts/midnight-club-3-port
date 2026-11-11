@@ -55,6 +55,24 @@
   #boot.fail #bootbar i { background:#b4432f; animation:none; }
   #boot.fail #bootnote { color:var(--fg); }
   #stage:has(#boot.on:not(.slim)) #disc { display:none !important; }
+  /* "Joining online": the same card, over the game's own menus while the page drives them
+     from Play Online to San Diego free-roam (mc3menu.goOnline). */
+  #joining { position:absolute; inset:0; z-index:26; display:none; align-items:center; justify-content:center;
+             background:#000; transition:opacity .6s; }
+  #joining.on { display:flex; }
+  #joining.gone { opacity:0; }
+  #joining .card { width:min(460px, calc(100vw - 48px)); }
+  #joining .title { text-align:center; font:800 24px/1.1 system-ui,sans-serif; letter-spacing:.14em; margin-bottom:26px; }
+  #joining .title span { display:block; margin-top:8px; font-size:12px; letter-spacing:.44em; color:var(--amber); }
+  #joining .row { display:flex; justify-content:space-between; gap:12px; align-items:baseline; margin-bottom:9px; font-size:15px; }
+  #joining .row b { color:var(--amber); font-weight:700; }
+  #joining .bar { height:8px; background:#1e1e22; border-radius:99px; overflow:hidden; }
+  #joining .bar i { display:block; height:100%; width:0; border-radius:99px; transition:width .5s ease-out;
+                    background:linear-gradient(90deg, var(--amber) 0 40%, #ffd08a 50%, var(--amber) 60% 100%);
+                    background-size:200% 100%; animation:bootshine 1.6s linear infinite; }
+  @media (prefers-reduced-motion: reduce) { #joining .bar i { animation:none; } }
+  #joining .note { margin-top:12px; min-height:2.8em; text-align:center; color:var(--dim); font-size:13px; }
+  #joining.fail .bar i { background:#b4432f; animation:none; }
   #keys { max-width:1280px; margin:0 auto; width:100%; color:var(--dim); font-size:13px; }
   #log { max-width:1280px; margin:0 auto; width:100%; height:240px; overflow:auto; background:var(--panel);
          color:#cfcac0; font:12px/1.35 ui-monospace,Consolas,monospace; padding:8px; box-sizing:border-box;
@@ -73,6 +91,14 @@
         <div id="bootrow"><span id="bootphase">Getting the game ready…</span><span id="bootpct">0%</span></div>
         <div id="bootbar"><i></i></div>
         <div id="bootnote"></div>
+      </div>
+    </div>
+    <div id="joining" role="status" aria-live="polite">
+      <div class="card">
+        <div class="title">MIDNIGHT CLUB 3<span>PLAY ONLINE</span></div>
+        <div class="row"><span id="joinphase">Joining online…</span><b>San Diego</b></div>
+        <div class="bar"><i></i></div>
+        <div class="note" id="joinnote">Getting you into free-roam with everyone online.</div>
       </div>
     </div>
     <div id="disc">
@@ -112,8 +138,14 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
   let bootLine = null;                     // the loading bar reads the engine's output (below)
+  // How long the game's frames take, from its own "[hitch] frame N: X ms" lines (written only
+  // for slow frames). A pad press the page makes has to last a couple of frames or the game
+  // never sees it (mc3h.hold): on a busy computer a frame can take 250 ms.
+  const mc3frame = window.mc3frame = { ms: 0, at: 0 };
+  const HITCH = /^\[hitch\] frame \d+: (\d+) ms/;
   function log(t) {
     if (bootLine) bootLine(t);
+    if (t.charCodeAt(0) === 91 && t.startsWith('[hitch]')) { const h = HITCH.exec(t); if (h) { mc3frame.ms = +h[1]; mc3frame.at = performance.now(); } }
     if (!logAll && NOISE.test(t)) return;
     lines.push(t);
     if (lines.length > 60000) lines.splice(0, 20000);
@@ -178,13 +210,22 @@
       if (st.phase === 'start' && (st.reads > 0 || (typeof runtimeInitialized !== 'undefined' && runtimeInitialized === true))) setPhase('data');
       if (st.phase === 'data') {
         let m = -1; try { m = Module._web_game_mode(); } catch (_) {}
-        if (m === 3) { finish('menu'); return; }
-        if (st.flips >= 10 && !el.classList.contains('slim')) { el.classList.add('slim'); mark('frames'); }
+        // While the page presses through the legal screen, the title and the profile
+        // (mc3menu's boot driver), the card stays up, full size, until the main menu is built.
+        const mm = window.mc3menu;
+        if (mm && mm.st.autoBoot) {
+          if (mm.st.mainBuilt > 0) { finish('menu'); return; }
+        } else {
+          if (m === 3) { finish('menu'); return; }
+          if (st.flips >= 10 && !el.classList.contains('slim')) { el.classList.add('slim'); mark('frames'); }
+        }
+        if (m === 3) mark('front');
         // Done as far as downloading goes: the game is on screen and everything it needs
         // for the menu is here. From this point the picture itself shows it is alive, and a
         // bar parked at 99% through the logos only looks like a hang.
         const preOk = st.preTotal ? (st.preEnded || st.pre >= st.preTotal) : st.bytes >= EXPECT * 0.6;
-        if (st.flips >= 120 && preOk) { finish('playing'); return; }
+        if (!(mm && mm.st.autoBoot) && st.flips >= 120 && preOk) { finish('playing'); return; }
+        st.front = m === 3;
       }
       let p, label, note;
       if (st.phase === 'engine') {
@@ -206,6 +247,7 @@
                                : st.bytes ? Math.round(st.bytes / 1e6) + ' MB loaded. ' : '';
         note = preDone ? 'Download complete — the game is starting up.'
                        : mb + 'The first visit takes the longest; after that it starts much faster.';
+        if (preDone && st.front) { label = 'Opening the main menu…'; note = 'Download complete — skipping the intro and loading your profile.'; }
       }
       p = Math.min(99, Math.max(st.pct, p));
       if (p > st.pct + 0.05) st.lastMove = now;
@@ -314,8 +356,22 @@
   const typingInField = () => { const t = document.activeElement; return t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName); };
   addEventListener('keydown', e => { if (!running) return;
     if (typingInField()) return;                 // a text box is focused — let the player type (don't steal keys for the game)
-    held[e.code] = true; if (GAME_KEYS.has(e.code)) e.preventDefault(); });
-  addEventListener('keyup', e => { held[e.code] = false; });
+    // A (Space/Enter) or Start (P/Esc) on the main menu's Play Online row is taken by the page
+    // the moment the key goes down (mc3menu.claim), so the game never sees it and a quick tap
+    // can't fall between two of its frames.
+    if (!e.repeat && (e.code === KEYS.accept || e.code === KEYS.hand || e.code === 'Enter' || e.code === KEYS.pause || e.code === 'Escape')
+        && window.mc3menu && mc3menu.claim()) { e.preventDefault(); return; }
+    held[e.code] = true; downAt[e.code] = performance.now(); clearTimeout(upTimer[e.code]);
+    if (GAME_KEYS.has(e.code)) e.preventDefault(); });
+  // A key counts as held for at least two of the game's frames (mc3frame), however quick the
+  // tap: the pad is read once a frame (here, and again by the game), so a tap that starts and
+  // ends between two reads was simply lost -- on a busy computer a frame takes 250 ms.
+  const downAt = {}, upTimer = {};
+  const minHold = () => { const slow = performance.now() - mc3frame.at < 3000 ? mc3frame.ms : 0; return Math.min(600, Math.max(90, slow * 2 + 40)); };
+  addEventListener('keyup', e => {
+    const left = minHold() - (performance.now() - (downAt[e.code] || 0));
+    if (left > 0) upTimer[e.code] = setTimeout(() => { held[e.code] = false; }, left); else held[e.code] = false;
+  });
   addEventListener('blur', () => { for (const c in held) held[c] = false; });
 
   const B = { UP: 0x1, DOWN: 0x2, LEFT: 0x4, RIGHT: 0x8, START: 0x10, BACK: 0x20, LTHUMB: 0x40, RTHUMB: 0x80 };
@@ -359,13 +415,22 @@
   function merge(x, y) {      // buttons OR'd, analog the larger, sticks the one pushed further
     return x.map((v, i) => i === 0 ? (v | y[0]) : i <= 8 ? Math.max(v, y[i]) : (Math.abs(y[i]) > Math.abs(v) ? y[i] : v));
   }
+  let padClaimed = false, padWas = false;  // a controller's A/Start taken for Play Online, until it is let go
   function pollPads() {
     if (running && ready()) {
       const pads = navigator.getGamepads ? [...navigator.getGamepads()] : [];
       for (let port = 0; port < 4; port++) {
         const p = pads.find(g => g && g.index === port);
         let s = p ? controllerPad(p) : null;
-        if (port === 0) s = s ? merge(keyboardPad(), s) : keyboardPad();
+        if (port === 0 && window.mc3menu) {
+          const ok = !!(p && (p.buttons[0]?.pressed || p.buttons[9]?.pressed));
+          if (!ok) padClaimed = false;
+          else if (!padWas && mc3menu.claim()) padClaimed = true;
+          padWas = ok;
+          // while the page drives the menus (Play Online), only its own presses reach the game
+          if (padClaimed || mc3menu.st.busy) s = null;
+        }
+        if (port === 0) s = s ? merge(keyboardPad(), s) : (window.mc3menu && mc3menu.st.busy && !window.__force) ? [0,0,0,0,0,0,0,0,0,0,0,0,0] : keyboardPad();
         if (s) Module._web_pad_set(port, ...s);
         // A, B or Start leaves whatever menu is up (see mc3menu.left)
         if (port === 0 && s && (s[1] || s[2] || (s[0] & 16)) && window.mc3menu) mc3menu.left();
@@ -729,10 +794,15 @@
       window.__force = f; if (iv) clearInterval(iv);
       iv = setInterval(() => { try { Module._web_pad_set(0, ...padOf(f)); } catch (e) {} }, 16);
       setTimeout(() => { clearInterval(iv); iv = null; window.__force = null; try { Module._web_pad_set(0, 0,0,0,0,0,0,0,0,0,0,0,0); } catch (e) {} setTimeout(res, 150); }, ms); }); }
-    const down = () => force({ down: true }, 120), up = () => force({ up: true }, 120);
-    const left = () => force({ left: true }, 120), right = () => force({ right: true }, 120);
-    const A = () => force({ a: true }, 220), Bk = () => force({ b: true }, 220);
-    const Start = () => force({ start: true }, 220), drive = ms => force({ gas: true }, ms), brake = ms => force({ brake: true }, ms);
+    // A press lasts at least two of the game's frames: a fixed 120-220 ms is shorter than
+    // one frame when the computer is busy (frames of 250 ms were measured), and then the game
+    // never sees the press. mc3frame = the last slow frame the game reported.
+    const hold = ms => { const f = window.mc3frame, slow = f && performance.now() - f.at < 3000 ? f.ms : 0;
+      return Math.min(1000, Math.max(ms, slow * 2 + 60)); };
+    const down = () => force({ down: true }, hold(120)), up = () => force({ up: true }, hold(120));
+    const left = () => force({ left: true }, hold(120)), right = () => force({ right: true }, hold(120));
+    const A = () => force({ a: true }, hold(220)), Bk = () => force({ b: true }, hold(220));
+    const Start = () => force({ start: true }, hold(220)), drive = ms => force({ gas: true }, ms), brake = ms => force({ brake: true }, ms);
     const f32 = () => new Float32Array(wasmMemory.buffer);
     const vec = va => { const f = f32(), i = (base() + (va >>> 0)) >>> 2; return [f[i], f[i + 1], f[i + 2]]; };
     // Find the local player car by behaviour: among consistent ground-level movers,
@@ -751,7 +821,7 @@
                       .filter(r => r.brake < 40 && r.gas > 50).sort((a, c) => (c.gas - c.brake) - (a.gas - a.brake));
       return res[0] || null;   // {va, brake, gas, pos}
     }
-    return { mode: M, base, force, down, up, left, right, A, B: Bk, Start, drive, brake, vec, findPlayerCar };
+    return { mode: M, base, force, hold, down, up, left, right, A, B: Bk, Start, drive, brake, vec, findPlayerCar };
   })();
 
   // ── Ghosts: other players on a minimap radar (MMO feel) ───────────────────
@@ -1244,9 +1314,13 @@
       { f: enc('Starting...'), rec: enc('Loading...'), ev: 'enter', recordOnly: true },
     ];
     const RACE_EDITOR = enc('Race Editor'), REC = 0x82;   // records are 65 chars apart; Race Editor follows Networking
+    const LABELS0 = 0x83000000, LABELS1 = 0x83800000;     // where live label records have been, every run so far (0x8317xxxx)
     const first = new Uint8Array(65536); let maxLen = 0;
     for (const r of RULES) { first[r.f[0]] = 1; maxLen = Math.max(maxLen, r.f.length, (r.t || []).length, (r.rec || []).length); }
-    const st = { hits: 0, entered: 0, lo: 0, hi: 0, busy: false, last: '', mainVA: 0, mainBuilt: 0, cursorVA: 0, skipped: 0 };
+    // autoBoot: the page is pressing through the boot screens (below), ?FASTBOOT=0 turns it off
+    const FASTBOOT = new URLSearchParams(location.search).get('FASTBOOT') !== '0';
+    const st = { hits: 0, entered: 0, lo: 0, hi: 0, busy: false, last: '', mainVA: 0, mainBuilt: 0, cursorVA: 0, skipped: 0,
+                 autoBoot: FASTBOOT, pressing: false, bootPresses: 0, claimed: 0 };
     function scan(lo, hi) {
       let base; try { base = Module._web_mem_base() >>> 0; } catch (_) { return false; }
       const u16 = new Uint16Array(wasmMemory.buffer, base + lo, (hi - lo) >>> 1);
@@ -1300,7 +1374,7 @@
     // variable alone doesn't say which menu is up. The main menu is "active" from the moment
     // its labels are written (scan, ev 'main') until the player presses A, B or Start, any of
     // which leaves it (left(), called from the pad loop); coming back writes the labels again.
-    function left() { if (!st.busy) st.mainActive = false; }
+    function left() { if (!st.busy && !st.pressing) st.mainActive = false; }
     function cursor() {                                   // the main menu's selected row, or -1 when it isn't the menu on screen
       if (!st.mainActive) return -1;
       let m; try { m = mem(); } catch (_) { return -1; }
@@ -1318,8 +1392,121 @@
       }
       return m.u32[(m.base + st.cursorVA + 4) >>> 2];
     }
+    // ── The "Joining online" card (#joining): up from the moment Play Online is chosen until
+    // the player is driving in San Diego -- the game draws the player's arrow on its minimap
+    // (mc3ghost.engine.live), which it does only in free-roam with the HUD up. Game mode 0
+    // alone is not enough: it is 0 on the city's loading screen too.
+    const jEl = document.getElementById('joining'), jPhase = document.getElementById('joinphase'),
+          jNote = document.getElementById('joinnote'), jFill = jEl.querySelector('.bar i');
+    const join = { on: false, t0: 0, t0Load: 0, iv: 0 };
+    function joinSay(phase, note, pct) { jPhase.textContent = phase; if (note != null) jNote.textContent = note; if (pct != null) jFill.style.width = pct + '%'; }
+    function joinShow() {
+      if (join.on) return;
+      join.on = true; join.t0 = performance.now(); join.t0Load = 0;
+      jEl.classList.remove('gone', 'fail'); jEl.classList.add('on');
+      joinSay('Joining online…', 'Getting you into free-roam with everyone online.', 6);
+      clearInterval(join.iv); join.iv = setInterval(joinTick, 250);
+    }
+    function joinHide(why) {
+      if (!join.on) return;
+      join.on = false; clearInterval(join.iv);
+      log('[PLAY] joining card off after ' + Math.round((performance.now() - join.t0) / 100) / 10 + ' s (' + why + ')');
+      jFill.style.width = '100%'; jEl.classList.add('gone');
+      setTimeout(() => { if (!join.on) jEl.classList.remove('on', 'gone'); }, 650);
+    }
+    function joinFail(msg) {
+      jEl.classList.add('fail'); joinSay('Could not join', msg + ' — try Play Online again.');
+      setTimeout(() => joinHide('failed'), 3500);
+    }
+    function joinTick() {
+      const now = performance.now(), m = mc3h.mode();
+      let live = false; try { live = !!(window.mc3ghost && mc3ghost.engine && mc3ghost.engine.live); } catch (_) {}
+      if (live && m === 0) { joinHide('driving'); return; }
+      if (m === 0 && !st.busy) {
+        if (!join.t0Load) { join.t0Load = now; joinSay('Loading San Diego…', 'The city is loading — you will spawn in free-roam.'); }
+        // eases from 40% toward 97% while the city loads (no measure of it exists)
+        jFill.style.width = (40 + 57 * (1 - Math.exp(-(now - join.t0Load) / 12000))).toFixed(1) + '%';
+        if (now - join.t0Load > 60000) joinHide('mode 0 for 60 s');
+      }
+      if (m === 3 && !st.busy && now - join.t0 > 4000) joinHide('back at the menu');   // the drive gave up
+      if (now - join.t0 > 150000) joinHide('timed out');
+    }
+
+    // Play Online, chosen with A or Start on its row of the main menu. claim() is called on
+    // that press (keydown / the controller's button going down): when it is the main menu's
+    // Play Online row, the page takes the press, so the game never opens its Xbox Live screen,
+    // and drives the Arcade > Cruise start itself: up one row to Arcade, then A through
+    // Arcade's pages (mode, options, Start) until the game leaves the front end.
+    function claim() {
+      if (!running || st.busy || st.autoBoot || !st.mainActive || !st.mainVA) return false;
+      if (mc3h.mode() !== 3 || cursor() !== 2) return false;
+      st.claimed++; goOnline();
+      return true;
+    }
+    async function goOnline() {
+      if (st.busy) return; st.busy = true; st.entered++; st.online = true;
+      joinShow();
+      log('[PLAY] Play Online chosen: starting shared free-roam (San Diego)');
+      try {
+        if (!mc3net.room) mc3net.join(new URLSearchParams(location.search).get('ROOM') || 'mc3');
+        let c = -1;
+        for (let i = 0; i < 16 && (c = cursor()) !== 1; i++) {
+          if (c < 0) await sl(300); else { await (c > 1 ? mc3h.up() : mc3h.down()); await sl(250); }
+        }
+        if (c !== 1) throw new Error('could not reach Arcade in the menu (cursor ' + c + ')');
+        st.mainActive = false;
+        joinSay('Joining online…', null, 15);
+        await arcadeToRoam();
+      } catch (e) { st.last = String(e && e.message || e); log('[PLAY] ' + st.last); joinFail('The game menu did not respond'); }
+      finally { st.busy = false; }
+    }
+    // A, until the game leaves the front end: each press waits for the next screen (a press
+    // made while a screen is still flying in is ignored by the game, so it is simply made again).
+    async function arcadeToRoam() {
+      for (let i = 0; i < 12 && mc3h.mode() === 3; i++) {
+        await mc3h.A();
+        joinSay('Joining online…', null, Math.min(38, 15 + 6 * (i + 1)));
+        for (let k = 0; k < 10 && mc3h.mode() === 3; k++) await sl(100);
+      }
+      st.last = mc3h.mode() === 3 ? 'stopped in mode 3' : 'loading free-roam';
+      log('[PLAY] ' + st.last);
+      if (mc3h.mode() === 3) throw new Error(st.last);
+    }
+
+    // ── Boot: straight to the main menu ──
+    // The engine boots to its legal screen, then the title ("Press START to begin"), then
+    // "Checking saved games" and the profile list, then the main menu. Start does the right
+    // thing on every one of them (measured 2026-11-11): it skips the legal text (once the game
+    // allows it), leaves the title, loads the selected profile -- or, with no profile yet,
+    // opens "Create Profile" and accepts the name it offers ("Player 1"). So, while the boot
+    // card is up, the page presses Start until the main menu has been built, checking for the
+    // menu right before every press so the last one can't land on it. Pressing all along also
+    // keeps the title from idling back to the legal screen (its attract loop).
+    async function bootDrive() {
+      const t0 = performance.now(); let tFront = 0;
+      while (st.autoBoot) {
+        await sl(250);
+        if (!running) continue;
+        const m = mc3h.mode();
+        if (m !== 3) continue;
+        if (!tFront) { tFront = performance.now(); log('[BOOT] front end up after ' + Math.round((tFront - t0) / 1000) + ' s: pressing Start to the main menu'); }
+        if (typeof wasmMemory === 'undefined') continue;
+        scan(LABELS0, LABELS1);                                // built yet? (the menu's own loop scans everything too)
+        if (st.mainBuilt > 0) break;
+        if (performance.now() - tFront > 150000) { log('[BOOT] no main menu after 150 s of pressing: stopped'); break; }
+        st.pressing = true;
+        try { await mc3h.Start(); st.bootPresses++; (st.pressAt = st.pressAt || []).push(Math.round(performance.now() - tFront)); } finally { st.pressing = false; }
+        const gap = st.bootGap || 600;
+        for (let k = 0; k < gap / 100 && !st.mainBuilt; k++) await sl(100);
+      }
+      if (st.mainBuilt > 0) log('[BOOT] main menu after ' + Math.round((performance.now() - (tFront || t0)) / 100) / 10 + ' s in the front end (' + st.bootPresses + ' presses of Start)');
+      st.autoBoot = false;
+    }
+    if (FASTBOOT) bootDrive();
+
     async function startOnline() {
       if (st.busy) return; st.busy = true; st.entered++; st.online = true;
+      joinShow();
       log('[PLAY] Play Online chosen in the game menu: starting shared free-roam (San Diego)');
       try {
         if (!mc3net.room) mc3net.join(new URLSearchParams(location.search).get('ROOM') || 'mc3');
@@ -1338,10 +1525,8 @@
         for (let i = 0; i < 14 && (c = cursor()) !== 1; i++) { if (c < 0) await sl(400); else { await mc3h.down(); await sl(450); } }
         if (c !== 1) throw new Error('could not reach Arcade in the menu (cursor ' + c + ')');
         st.mainActive = false;
-        for (let i = 0; i < 8 && mc3h.mode() === 3; i++) { await mc3h.A(); await sl(3500); }   // Arcade > Cruise > OK...
-        st.last = mc3h.mode() === 0 ? 'in free-roam' : 'stopped in mode ' + mc3h.mode();
-        log('[PLAY] ' + st.last);
-      } catch (e) { st.last = String(e && e.message || e); log('[PLAY] ' + st.last); }
+        await arcadeToRoam();                                 // Arcade > Cruise > OK...
+      } catch (e) { st.last = String(e && e.message || e); log('[PLAY] ' + st.last); joinFail('The game menu did not respond'); }
       finally { st.busy = false; }
     }
     let tick = 0, lastRow = 0, skipping = false;
@@ -1371,11 +1556,16 @@
       if (m !== 3 || typeof wasmMemory === 'undefined') return;
       skipRow();
       if (st.busy || ++tick % 2) return;                      // text: every 250 ms
-      // everything every 1.5 s; in between, just the neighbourhood of what was found before
-      const entered = (tick % 12 === 2 || !st.lo) ? scan(VA0, VA1) : scanNow();
+      // everything every 1.5 s; in between, just the neighbourhood of what was found before.
+      // Before any menu has been found (the whole legal screen / title / profile stretch), the
+      // whole heap only every 3 s and in between the stretch live labels have always been in
+      // (LABELS): a full scan takes 50-250 ms of the main thread, which also runs the game's
+      // drawing, so one every 250 ms slowed the boot itself.
+      const entered = st.lo ? (tick % 12 === 2 ? scan(VA0, VA1) : scanNow())
+                            : (tick % 24 === 2 ? scan(VA0, VA1) : scan(LABELS0, LABELS1));
       if (entered) startOnline();
     }, 125);
-    return { st, scan, startOnline, cursor, left };
+    return { st, scan, startOnline, goOnline, claim, cursor, left, join, joinShow, joinHide };
   })();
 
   // ── Saves: download, import, automatic backups ────────────────────────────
