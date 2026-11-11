@@ -1148,9 +1148,13 @@
       '#canvas{width:100%!important;height:100%!important;object-fit:contain;display:block}' +
       '#go{position:absolute!important;left:50%!important;top:50%!important;right:auto!important;bottom:auto!important;margin:0!important;transform:translate(-50%,-50%)!important;z-index:30}';
     (document.head || document.documentElement).appendChild(imm);
-    // Go true full-screen at the player's first key press or click once the game is running
-    // (the Fullscreen API needs a user gesture; the layout above already fills the window).
-    let wentFull = false;
+    // True full-screen only when the player asked for it (owner, 2026-11-11: don't force it) --
+    // ?FULL=1, or the saved preference mc3.full = '1' -- at their first key press or click once the
+    // game is running (the Fullscreen API needs a user gesture). The layout above fills the
+    // window either way, and the browser's own full screen (F11) works as always.
+    const wantFull = (() => { if (new URLSearchParams(location.search).get('FULL') === '1') return true;
+      try { return localStorage.getItem('mc3.full') === '1'; } catch (_) { return false; } })();
+    let wentFull = !wantFull;
     const goFull = e => {
       if (wentFull || !running || (e.type === 'keydown' && (e.code === 'Escape' || typing()))) return;
       wentFull = true;
