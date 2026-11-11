@@ -138,6 +138,8 @@ static struct mc3_ghost_table {
     float    rc_yoff;       /* +1464 the page: added to a player's height for their real car */
     uint32_t rc_last;       /* +1468 the last build's result (1, or 0xE.. as pc_state) */
     uint32_t rc_slot[MC3_CARS];   /* +1472 car slot k's real car (its car object; 0 = the traffic car shows) */
+    uint32_t rc_room_kb;    /* +1504 the page, tests: heap free (KB) a new model needs to be built (0 = 4608: a
+                             *       model takes ~2 MB of the main heap, and the city keeps the rest) */
 } s_ghosts = { .version = 8, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
 
@@ -1187,6 +1189,9 @@ static void pc_frame(void)
  * (another player object, traffic manager or loading-screen run) forgets the pool without
  * touching it: the level's teardown took those cars with it. */
 #define RC_POOL 10
+#define RC_ROOM_LOADED (1024 * 1024)       /* heap free needed to build a model already loaded */
+#define RC_ROOM_NEW    (4608 * 1024)       /* ... and one still on the disc (6.9 MB free in San Diego: two) */
+static int32_t  s_rc_room;
 static struct { uint32_t veh, car; int slot; char name[16]; } s_rc[RC_POOL];
 static char     s_rc_bad[16][16];
 static int      s_rc_badn;
@@ -1248,6 +1253,25 @@ static uint32_t rc_record(const char *nm)
     sub_002426E0();                      /* the car table's index of this name; -1: no such car */
     idx = g_eax; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
     if (idx >= 0x400u) { fprintf(stderr, "[REALCAR] '%s': not a car the game knows\n", nm); return 0; }
+    {   /* Room: a model the game hasn't loaded comes off the disc into the main heap [0x4F3918]
+         * (+0xC size, +0x10 used); the Lancer's geometry alone is 1.6 MB, and the heap running
+         * out stops the game for good ("Heap overrun", sub_00199490 -> sub_00188E70; frozen test,
+         * 2026-11-11). So: a loaded model (sub_00241F10 on its car table entry) needs a little
+         * room, an unloaded one RC_ROOM_NEW, leaving the city room to stream. */
+        uint32_t heap = MEM32(0x4F3918u), loaded = 0;
+        int32_t room = heap ? (int32_t)(MEM32(heap + 0xCu) - MEM32(heap + 0x10u)) : -1;
+        if (ghost_va_ok(MEM32(0x51885Cu))) {
+            PUSH32(g_esp, 0x0029D0BBu);
+            g_ecx = MEM32(0x51885Cu) + idx * 0x1Cu; sub_00241F10();
+            loaded = g_eax & 0xFFu; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
+        }
+        s_rc_room = room;
+        if (room < (loaded ? RC_ROOM_LOADED : (s_ghosts.rc_room_kb ? (int32_t)s_ghosts.rc_room_kb * 1024 : RC_ROOM_NEW))) {
+            fprintf(stderr, "[REALCAR] '%s': no room (heap free %d KB, model %s)\n", nm, room / 1024, loaded ? "loaded" : "not loaded");
+            return 0;
+        }
+        fprintf(stderr, "[REALCAR] '%s': heap free %d KB, model %s\n", nm, room / 1024, loaded ? "loaded" : "not loaded");
+    }
     return mem;
 }
 
@@ -1306,7 +1330,9 @@ static void rc_frame(uint32_t mgr, float now)
                     rec = rc_record(name);
                     if (rec) res = rc_build_rec(rec);
                     s_ghosts.rc_last = res;
-                    fprintf(stderr, "[REALCAR] slot %d '%s': build %X, vehicle %08X, car %08X\n", k, name, res, s_rcb_veh, s_rcb_car);
+                    {   uint32_t hp = MEM32(0x4F3918u);
+                        fprintf(stderr, "[REALCAR] slot %d '%s': build %X, vehicle %08X, car %08X, heap free %d -> %d KB\n", k, name, res,
+                                s_rcb_veh, s_rcb_car, s_rc_room / 1024, hp ? (int)(MEM32(hp + 0xCu) - MEM32(hp + 0x10u)) / 1024 : -1); }
                     if (res == 1u) {
                         s_rc[r].veh = s_rcb_veh; s_rc[r].car = s_rcb_car; s_rc[r].slot = k;
                         memcpy(s_rc[r].name, name, 16);
