@@ -37,7 +37,7 @@ class P:
             elif m.type == WSMsgType.BINARY: out.append(m.data)
     async def say(self, **m): await self.soc.send_str(json.dumps(m))
     def got(self, **want):
-        return [m for m in self.msgs if all(m.get(k) == v for k, v in want.items())]
+        return [m for m in self.msgs if isinstance(m, dict) and all(m.get(k) == v for k, v in want.items())]
     def last_me(self):
         ms = self.got(t="me"); return ms[-1] if ms else None
 
@@ -298,6 +298,30 @@ async def main():
         await c1.say(t="lobby", op="course", same=True, check="abc"); await c2.say(t="lobby", op="course", same=True, check="abd"); await asyncio.sleep(0.2)
         mem = {m["name"]: m["course"] for m in c1.got(t="lobby")[-1]["members"]}
         check(mem == {"Cy": {"same": True, "check": "abc"}, "Di": {"same": True, "check": "abd"}}, f"each member's course reaches the lobby: {mem}")
+
+        # 11. voice through the relay ('VX' frames)
+        v1, v2, v3 = P("Vic"), P("Val"), P("Vin")
+        for q in (v1, v2, v3): await q.open(sess, base)
+        await asyncio.sleep(0.15)
+        for q in (v1, v2, v3): q.msgs.clear()
+        def vx(q): return [f for f in q.msgs if isinstance(f, (bytes, bytearray)) and f[:2] == b"VX"]
+        await v3.say(t="hear", on=False); await asyncio.sleep(0.05)
+        for k in range(5): await v1.soc.send_bytes(b"VX" + bytes([0]) + b"opus" + bytes([k]))
+        await asyncio.sleep(0.2)
+        got = vx(v2)
+        check(len(got) == 5 and struct.unpack_from("<I", got[0], 3)[0] == v1.gid and got[0][7:] == b"opus" + bytes(1) and got[0][2] == 0,
+              f"room voice reaches the room with the speaker's ghost id: {len(got)}")
+        check(not vx(v3) and not vx(v1), "not to a player with hearing off, not back to the speaker")
+        await v1.lan.send_bytes(ghst(v1.gid, 0.0, 0.0)); await v2.lan.send_bytes(ghst(v2.gid, 500.0, 0.0)); await asyncio.sleep(0.6)
+        v2.msgs.clear()
+        await v1.soc.send_bytes(b"VX" + bytes([2]) + b"near"); await asyncio.sleep(0.2)
+        check(not vx(v2), "nearby voice: not to a player 500 m away")
+        await v2.lan.send_bytes(ghst(v2.gid, 50.0, 0.0)); await asyncio.sleep(0.6)
+        await v1.soc.send_bytes(b"VX" + bytes([2]) + b"near"); await asyncio.sleep(0.2)
+        check(vx(v2), "nearby voice: to a player 50 m away")
+        await sess.post(f"{H}/admin/mute", json={"pid": v1.pid, "minutes": 5}); await asyncio.sleep(2.1)
+        v2.msgs.clear(); await v1.soc.send_bytes(b"VX" + bytes([0]) + b"muted"); await asyncio.sleep(0.2)
+        check(not vx(v2), "a muted player's voice goes nowhere")
     await srv.close()
     print("SUMMARY", "OK" if not fails else f"{fails} FAILED")
 

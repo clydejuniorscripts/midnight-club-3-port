@@ -19,7 +19,7 @@ x, z; relay.py calls note_pos), for nearby chat, and asks it which crew tag a gh
 Database: SQLite, MC3_SOCIAL_DB or ~/mc3-web/social.db (inside WSL: not /mnt/c, whose file
 locking SQLite does not trust), else social.db beside this file.
 """
-import asyncio, hashlib, json, os, pathlib, re, sqlite3, time
+import asyncio, hashlib, json, os, pathlib, re, sqlite3, struct, time
 from aiohttp import web, WSMsgType
 
 CHAT_MAX = 160            # characters per message
@@ -92,11 +92,13 @@ pos = {}                  # (room, gid) -> (x, z, t)
 
 
 class Client:
-    __slots__ = ("ws", "room", "pid", "gid", "name", "cc", "voice", "chat_t", "rtc_t", "rtc_n", "ip", "name_note")
+    __slots__ = ("ws", "room", "pid", "gid", "name", "cc", "voice", "chat_t", "rtc_t", "rtc_n", "ip", "name_note",
+                 "hear", "vx_t", "vx_n", "vx_mute", "vx_aud")
     def __init__(self, ws, room, ip=""):
         self.ws = ws; self.room = room; self.pid = None; self.gid = 0; self.ip = ip; self.name_note = None
         self.name = "Player"; self.cc = ""; self.voice = False
         self.chat_t = []; self.rtc_t = 0.0; self.rtc_n = 0
+        self.hear = True; self.vx_t = 0.0; self.vx_n = 0; self.vx_mute = (0.0, False); self.vx_aud = (0.0, -1, [])
 
 
 def _clean(s, n, rx=r"[^A-Za-z0-9_ ]"):
@@ -355,6 +357,7 @@ def hello(c, m):
     else:
         db.x("UPDATE players SET name=?, cc=?, seen=?, ip=? WHERE pid=?", c.name, c.cc, now, c.ip, pid)
     c.voice = bool(m.get("voice"))
+    c.hear = m.get("hear") is not False
     c.pid = pid
     return None
 
@@ -399,6 +402,57 @@ def chat(c, m):
         fan(in_room(c.room), msg)
 
 
+VX_MAX = 600              # bytes in one voice frame (20 ms of Opus at 24 kbit/s is ~60)
+VX_PER_S = 80             # frames per second per speaker (50 is real time)
+
+
+def voice_frame(c, data):
+    """'VX', channel (0 room, 1 crew, 2 near), Opus: to the channel's audience, as 'VX', channel,
+    the speaker's ghost id (u32), Opus. Muted players are dropped; the audience is worked out
+    at most every 0.5 s per speaker."""
+    if len(data) > VX_MAX:
+        return
+    now = time.monotonic()
+    if now - c.vx_t >= 1.0:
+        c.vx_t = now; c.vx_n = 0
+    c.vx_n += 1
+    if c.vx_n > VX_PER_S:
+        return
+    if now - c.vx_mute[0] > 2.0:
+        c.vx_mute = (now, bool(mute_of(c.pid)))
+    if c.vx_mute[1]:
+        return
+    ch = data[2] if data[2] in (0, 1, 2) else 0
+    t, lastch, aud = c.vx_aud
+    if now - t > 0.5 or lastch != ch:
+        if ch == 1:
+            cr, _ = crew_of(c.pid)
+            aud = [o for o in crew_clients(cr["id"])] if cr else []
+        elif ch == 2:
+            me = _where(c)
+            aud = []
+            if me:
+                for o in in_room(c.room):
+                    p = _where(o)
+                    if p and (p[0] - me[0]) ** 2 + (p[1] - me[1]) ** 2 <= 210.0 ** 2:
+                        aud.append(o)
+        else:
+            aud = in_room(c.room)
+        aud = [o for o in aud if o.pid != c.pid]
+        c.vx_aud = (now, ch, aud)
+    out = b"VX" + bytes([ch]) + struct.pack("<I", c.gid & 0xFFFFFFFF) + data[3:]
+    for o in aud:
+        if o.hear and not o.ws.closed:
+            asyncio.ensure_future(_raw_bytes(o.ws, out))
+
+
+async def _raw_bytes(ws, b):
+    try:
+        await ws.send_bytes(b)
+    except Exception:
+        pass
+
+
 def rtc(c, m, kind):
     now = time.monotonic()
     if now - c.rtc_t > 10:
@@ -433,6 +487,10 @@ async def ws_social(request):
     clients[ws] = c
     try:
         async for msg in ws:
+            if msg.type == WSMsgType.BINARY:
+                if c.pid and len(msg.data) > 3 and msg.data[:2] == b"VX":
+                    voice_frame(c, msg.data)
+                continue
             if msg.type != WSMsgType.TEXT:
                 continue
             if msg.data == "ping":
@@ -499,6 +557,8 @@ async def ws_social(request):
                 await send(ws, me_msg(c.pid))
             elif t == "crews":
                 await send(ws, {"t": "crews", "list": list_crews(str(m.get("q") or ""))})
+            elif t == "hear":
+                c.hear = bool(m.get("on"))
             elif t == "voice":
                 c.voice = bool(m.get("on"))
                 fan(in_room(room), {"t": "upd", "p": card(c)})

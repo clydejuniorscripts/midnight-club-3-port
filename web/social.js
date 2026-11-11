@@ -13,11 +13,7 @@
 //   N (hold): push to talk, on the voice channel picked in the M panel.
 //
 // URL settings: ?FAKEMIC=1 talks with a test tone instead of the microphone (testing).
-// TURN (for players whose network blocks direct WebRTC): none is set. A TURN relay, e.g.
-// Cloudflare's (Calls > TURN, which gives a key and short-lived credentials), goes in
-// localStorage 'mc3.turn' as an RTCIceServer JSON
-//     {"urls":"turn:turn.cloudflare.com:3478?transport=udp","username":"...","credential":"..."}
-// or the URL: ?TURN=turn:host:3478&TURNUSER=..&TURNPASS=..  -- see TURN_NOTE below.
+// Voice goes through the relay (no WebRTC, so no STUN / TURN to set up).
 (function () {
   'use strict';
   const Q = new URLSearchParams(location.search);
@@ -105,14 +101,16 @@
       const mine = ws;
       ws.onopen = () => { hello(true); };
       ws.onclose = () => { if (ws === mine) { ws = null; roster.clear(); renderPanel(); if (!banned) setTimeout(connect, 3000); } };
-      ws.onmessage = e => { if (e.data === 'pong') return; let m; try { m = JSON.parse(e.data); } catch (_) { return; } onMsg(m); };
+      ws.binaryType = 'arraybuffer';                  // voice frames ('VX') come as binary
+      ws.onmessage = e => { if (typeof e.data !== 'string') { if (S.voice) S.voice.frame(new Uint8Array(e.data)); return; }
+                            if (e.data === 'pong') return; let m; try { m = JSON.parse(e.data); } catch (_) { return; } onMsg(m); };
     }
     function say(m) { if (ws && ws.readyState === 1) { ws.send(JSON.stringify(m)); return true; } return false; }
     function hello(force) {
       const g = ghost.me, h = g.name + '|' + g.cc;
       if (!force && h === lastHello) return;
       lastHello = h; nameNote = '';
-      say({ t: 'hi', pid, key, gid, name: g.name, cc: g.cc, voice: !!(S.voice && S.voice.on) });
+      say({ t: 'hi', pid, key, gid, name: g.name, cc: g.cc, voice: !!(S.voice && S.voice.on), hear: !S.voice || S.voice.hear });
     }
     setInterval(() => {
       if ((net.room || 'mc3') !== room && ws) { const old = ws; ws = null; try { old.close(); } catch (_) {} roster.clear(); connect(); return; }
@@ -321,12 +319,13 @@
       if (note && performance.now() - noteT < 8000) h += '<div class="note' + (noteErr ? ' err' : '') + '">' + esc(note) + '</div>';
       // voice
       h += '<h3 class="sec">VOICE</h3>';
-      h += '<div class="row"><button data-op="voice" class="' + (V && V.on ? 'on' : '') + '">' + (V && V.on ? 'Voice on' : 'Voice off') + '</button>' +
+      h += '<div class="row"><label class="dim"><input type="checkbox" id="sxHear"' + (V && V.hear ? ' checked' : '') + '> Hear voice chat</label></div>';
+      h += '<div class="row"><button data-op="voice" class="' + (V && V.on ? 'on' : '') + '">' + (V && V.on ? 'Mic on' : 'Mic off') + '</button>' +
            '<select id="sxVch">' + [['near', 'Nearby (by distance)'], ['crew', 'Crew'], ['room', 'Everyone here']].map(([v, l]) => '<option value="' + v + '"' + (V && V.ch === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></div>';
-      h += '<div class="row dim">Hold <b style="color:#ffcf7a">N</b> to talk' + (V && V.on ? ' · <span id="sxPeers">' + V.peerCount() + ' connected</span>' : '') + '</div>';
+      h += '<div class="row dim">Hold <b style="color:#ffcf7a">N</b> to talk' + (V && V.peerCount() ? ' · heard ' + V.peerCount() + ' player' + (V.peerCount() === 1 ? '' : 's') + ' lately' : '') + '</div>';
+      if (V && V.hear && V.ctx && V.ctx.state !== 'running') h += '<div class="note err">Sound is waiting for a click or key press.</div>';
       if (V && V.on) h += '<div class="row"><span class="dim">mic</span><span class="meter"><i id="sxMeter"></i></span></div>';
       if (V && V.err) h += '<div class="note err">' + esc(V.err) + '</div>';
-      h += '<div class="dim" style="margin-top:6px">' + (TURN.length ? 'TURN relay set.' : 'No TURN relay set: on some networks voice will not connect.') + '</div>';
       h += racesHtml();
       h += friendsHtml();
       h += quickHtml();
@@ -356,142 +355,136 @@
     panel.addEventListener('change', e => {
       if (e.target.id === 'sxOpen') crewOp('open', { open: e.target.checked });
       if (e.target.id === 'sxNames') S.hideNames = !e.target.checked;
+      if (e.target.id === 'sxHear') S.voice.setHear(e.target.checked);
       if (e.target.id === 'sxVch') { S.voice.ch = e.target.value; lsSet('mc3.voicech', e.target.value); }
       if (e.target.tagName === 'SELECT' || e.target.type === 'checkbox') e.target.blur();
     });
     setInterval(() => { if (mapOpen()) renderPanel(); }, 2000);
 
-    // ── Voice: WebRTC between players, signalled through the relay ──────────────────────
-    // A mesh: each player connects straight to the others it may talk with (crew mates,
-    // players nearby, the room), at most MAX_PEERS. One audio track each way; it carries the
-    // microphone only while N is held and only to the peers the chosen channel reaches
-    // (RTCRtpSender.replaceTrack), so crew talk is never sent to anyone outside the crew.
-    // The listener sets each speaker's volume: nearby by distance (VOICE_RANGE), crew and
-    // everyone at full volume.
-    const TURN_NOTE = 'TURN: localStorage mc3.turn = RTCIceServer JSON, or ?TURN=&TURNUSER=&TURNPASS=';
-    const TURN = (() => {
-      try { if (Q.get('TURN')) return [{ urls: Q.get('TURN'), username: Q.get('TURNUSER') || undefined, credential: Q.get('TURNPASS') || undefined }]; } catch (_) {}
-      try { const t = JSON.parse(lsGet('mc3.turn') || 'null'); if (t) return Array.isArray(t) ? t : [t]; } catch (_) {}
-      return [];
-    })();
-    const ICE = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }].concat(TURN);
-    const VOICE_RANGE = 200, MAX_PEERS = 16;
+    // ── Voice: through the relay (relay/social.py 'VX' frames) ───────────────────────────
+    // While N is held the microphone is encoded to Opus here (WebCodecs, 20 ms frames, ~24 kbit/s)
+    // and sent on this page's social socket with the channel; the relay picks who hears it:
+    // everyone in the room / the crew / players within 200 m (it knows positions and crews), and
+    // drops muted players. Listening needs nothing but sound allowed (any key or click), and is on
+    // by default (M panel: Hear voice chat). Each speaker is decoded and played with a volume of
+    // its own: nearby by distance, crew and everyone at full volume.
+    // (Was WebRTC, browser to browser, with only STUN: between homes behind ordinary routers the
+    // connection often never opened, and only players who had turned voice on could hear --
+    // owner, 2026-11-11: "voice chat seems to work but players cant hear each other".)
+    const VOICE_RANGE = 200, FRAME = 960;                 // 20 ms at 48 kHz
+    const CHI = { room: 0, crew: 1, near: 2 }, CHB = ['room', 'crew', 'near'];
+    const hasCodecs = typeof AudioEncoder === 'function' && typeof AudioDecoder === 'function';
     const V = S.voice = {
-      on: false, ch: ['near', 'crew', 'room'].includes(lsGet('mc3.voicech')) ? lsGet('mc3.voicech') : 'near',
-      talking: false, err: '', peers: new Map(), speaking: new Map(), mic: null, micStream: null, actx: null, analyser: null,
-      peerCount() { let n = 0; for (const p of this.peers.values()) if (p.pc.connectionState === 'connected') n++; return n; },
+      on: false, hear: lsGet('mc3.hear') !== '0', ch: ['near', 'crew', 'room'].includes(lsGet('mc3.voicech')) ? lsGet('mc3.voicech') : 'near',
+      talking: false, err: hasCodecs ? '' : 'Voice needs a current Chrome, Edge, Brave or Firefox.', speaking: new Map(), ctx: null, micStream: null,
+      analyser: null, enc: null, node: null, sent: 0, got: 0, spk: new Map(),      // spk: gid -> { dec, gain, next, last, ch }
+      audio() {                                           // the one AudioContext (48 kHz), resumed on a gesture
+        if (!this.ctx) { try { this.ctx = new AudioContext({ sampleRate: 48000 }); } catch (_) { this.ctx = new AudioContext(); } }
+        if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+        return this.ctx;
+      },
+      peerCount() { let n = 0; const now = performance.now(); for (const s of this.spk.values()) if (now - s.last < 60000) n++; return n; },
       toggle() { this.on ? this.stop() : this.startVoice(); },
+      setHear(on) { this.hear = !!on; lsSet('mc3.hear', on ? '' : '0'); say({ t: 'hear', on: this.hear }); if (on) this.audio(); renderPanel(); },
       async startVoice() {
         this.err = '';
+        if (!hasCodecs) { this.err = 'Voice needs a current Chrome, Edge, Brave or Firefox.'; renderPanel(); return; }
+        const ctx = this.audio();
         try {
           if (Q.get('FAKEMIC') === '1') {                  // a test tone, for testing without a microphone
-            this.actx = this.actx || new AudioContext();
-            const o = this.actx.createOscillator(), g = this.actx.createGain(), d = this.actx.createMediaStreamDestination();
+            const o = ctx.createOscillator(), g = ctx.createGain(), d = ctx.createMediaStreamDestination();
             o.frequency.value = 440; g.gain.value = 0.2; o.connect(g); g.connect(d); o.start(); this.micStream = d.stream;
           } else {
-            this.micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+            this.micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
           }
-        } catch (e) { this.err = 'Microphone: ' + (e && e.message || e); renderPanel(); return; }
-        this.mic = this.micStream.getAudioTracks()[0];
-        try { this.actx = this.actx || new AudioContext(); const s = this.actx.createMediaStreamSource(this.micStream);
-              this.analyser = this.actx.createAnalyser(); this.analyser.fftSize = 512; s.connect(this.analyser); } catch (_) {}
+          const src = ctx.createMediaStreamSource(this.micStream);
+          this.analyser = ctx.createAnalyser(); this.analyser.fftSize = 512; src.connect(this.analyser);
+          // 20 ms blocks of the microphone, from an AudioWorklet
+          if (!V._wl) {
+            const code = 'class Cap extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(' + FRAME + ');this.n=0}' +
+              'process(i){const c=i[0]&&i[0][0];if(c)for(let k=0;k<c.length;k++){this.b[this.n++]=c[k];if(this.n===' + FRAME + '){this.port.postMessage(this.b.slice(0));this.n=0}}return true}}' +
+              'registerProcessor("mc3cap",Cap)';
+            await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+            V._wl = true;
+          }
+          this.node = new AudioWorkletNode(ctx, 'mc3cap', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' });
+          const mute = ctx.createGain(); mute.gain.value = 0;            // keeps the worklet running, silently
+          src.connect(this.node); this.node.connect(mute); mute.connect(ctx.destination);
+          let ts = 0;
+          this.enc = new AudioEncoder({
+            output: ch => { if (!this.talking) return; const b = new Uint8Array(3 + ch.byteLength); b[0] = 86; b[1] = 88; b[2] = CHI[this.ch]; ch.copyTo(b.subarray(3));
+                            if (ws && ws.readyState === 1 && ws.bufferedAmount < 64000) { ws.send(b); this.sent++; } },
+            error: e => { this.err = 'Voice encoder: ' + (e && e.message || e); renderPanel(); } });
+          this.enc.configure({ codec: 'opus', sampleRate: ctx.sampleRate, numberOfChannels: 1, bitrate: 24000 });
+          this.node.port.onmessage = e => {
+            if (!this.talking || !this.enc || this.enc.state !== 'configured') return;
+            const data = new AudioData({ format: 'f32-planar', sampleRate: ctx.sampleRate, numberOfFrames: e.data.length, numberOfChannels: 1, timestamp: ts, data: e.data });
+            ts += Math.round(e.data.length * 1e6 / ctx.sampleRate);
+            try { this.enc.encode(data); } finally { data.close(); }
+          };
+        } catch (e) { this.err = 'Microphone: ' + (e && e.message || e); this.stopMic(); renderPanel(); return; }
         this.on = true; say({ t: 'voice', on: true }); log('[SOCIAL] voice on (' + V.ch + ')'); renderPanel();
       },
-      stop() {
-        this.ptt(false);
-        for (const id of [...this.peers.keys()]) { say({ t: 'rtc', to: id, d: { bye: 1 } }); this.drop(id); }
+      stopMic() {
+        try { if (this.enc && this.enc.state !== 'closed') this.enc.close(); } catch (_) {}
+        try { if (this.node) this.node.disconnect(); } catch (_) {}
         if (this.micStream) for (const t of this.micStream.getTracks()) t.stop();
-        this.mic = this.micStream = this.analyser = null; this.on = false; say({ t: 'voice', on: false }); renderPanel();
+        this.enc = this.node = this.micStream = this.analyser = null;
       },
-      // who this player may talk with, nearest/most relevant first
-      wanted() {
-        const mine = me && me.crew ? me.crew.tag : '', out = [], seen = new Set();
-        const add = p => { if (!seen.has(p.pid) && out.length < MAX_PEERS) { seen.add(p.pid); out.push(p.pid); } };
-        const list = [...roster.values()].filter(p => p.v);
-        for (const p of list) if (mine && p.crew === mine) add(p);
-        const d = list.map(p => [p, dist(p)]).filter(x => x[1] != null && x[1] < VOICE_RANGE * 1.5).sort((a, b) => a[1] - b[1]);
-        for (const [p] of d) add(p);
-        for (const p of list) add(p);                     // the room, while there is room
-        return out;
+      stop() { this.ptt(false); this.stopMic(); this.on = false; say({ t: 'voice', on: false }); renderPanel(); },
+      // a frame from the relay: 'VX', channel, the speaker's ghost id (u32), Opus
+      frame(buf) {
+        if (!this.hear || !hasCodecs || buf.length < 8) return;
+        const ctx = this.audio(), dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+        const ch = CHB[buf[2]] || 'room', g = dv.getUint32(3, true), now = performance.now();
+        let s = this.spk.get(g);
+        if (!s) {
+          s = { gain: ctx.createGain(), next: 0, last: 0, ch, ts: 0 };
+          s.gain.connect(ctx.destination);
+          s.dec = new AudioDecoder({ output: d => this.play(s, d), error: () => { s.dec = null; } });
+          s.dec.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1 });
+          this.spk.set(g, s);
+        }
+        if (!s.dec || s.dec.state !== 'configured') { this.spk.delete(g); return; }
+        s.last = now; s.ch = ch; this.got++;
+        s.gain.gain.value = this.volume(g, ch);
+        try { s.dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: (s.ts += 20000), data: buf.subarray(7) })); } catch (_) {}
       },
-      peer(id, create) {
-        let p = this.peers.get(id);
-        if (p || !create) return p;
-        const pc = new RTCPeerConnection({ iceServers: ICE });
-        p = { pc, polite: pid > id, makingOffer: false, ignoreOffer: false, sender: null, audio: new Audio(), since: performance.now() };
-        p.audio.autoplay = true; p.audio.volume = 0;
-        this.peers.set(id, p);
-        pc.onicecandidate = e => say({ t: 'rtc', to: id, d: { cand: e.candidate } });
-        pc.ontrack = e => { p.audio.srcObject = e.streams[0] || new MediaStream([e.track]); p.audio.play().catch(() => {}); };
-        pc.onnegotiationneeded = async () => {
-          try { p.makingOffer = true; await pc.setLocalDescription(); say({ t: 'rtc', to: id, d: { desc: pc.localDescription } }); }
-          catch (e) { log('[SOCIAL] voice offer: ' + e); } finally { p.makingOffer = false; }
-        };
-        pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') { try { pc.restartIce(); } catch (_) {} } renderPanel(); };
-        return p;
+      play(s, d) {
+        const ctx = this.ctx, n = d.numberOfFrames, ab = ctx.createBuffer(1, n, d.sampleRate);
+        try { d.copyTo(ab.getChannelData(0), { planeIndex: 0, format: 'f32-planar' }); } catch (_) { d.close(); return; }
+        d.close();
+        const src = ctx.createBufferSource(); src.buffer = ab; src.connect(s.gain);
+        const t = ctx.currentTime;
+        if (s.next < t + 0.02 || s.next > t + 0.5) s.next = t + 0.08;      // a small buffer against network jitter
+        src.start(s.next); s.next += ab.duration;
       },
-      call(id) { const p = this.peer(id, true); if (!p.sender) { const t = p.pc.addTransceiver('audio', { direction: 'sendrecv' }); p.sender = t.sender; this.gate(id, p); } },
-      async signal(from, d) {
-        if (!d) return;
-        if (d.bye) { this.drop(from); return; }
-        if (!this.on) { if (d.desc && d.desc.type === 'offer') say({ t: 'rtc', to: from, d: { bye: 1 } }); return; }
-        const p = this.peer(from, true), pc = p.pc;
-        try {
-          if (d.desc) {
-            const collision = d.desc.type === 'offer' && (p.makingOffer || pc.signalingState !== 'stable');
-            p.ignoreOffer = !p.polite && collision;
-            if (p.ignoreOffer) return;
-            await pc.setRemoteDescription(d.desc);
-            if (!p.sender) { const t = pc.getTransceivers().find(t => t.receiver.track && t.receiver.track.kind === 'audio');
-                             if (t) { t.direction = 'sendrecv'; p.sender = t.sender; this.gate(from, p); } }
-            if (d.desc.type === 'offer') { await pc.setLocalDescription(); say({ t: 'rtc', to: from, d: { desc: pc.localDescription } }); }
-          } else if (d.cand !== undefined) {
-            try { await pc.addIceCandidate(d.cand); } catch (e) { if (!p.ignoreOffer) throw e; }
-          }
-        } catch (e) { log('[SOCIAL] voice signal: ' + e); }
+      // how loud a speaker is here: nearby by distance, crew and everyone at full volume
+      volume(g, ch) {
+        if (ch !== 'near') return 1;
+        const r = [...roster.values()].find(x => (x.gid >>> 0) === g);
+        const dd = dist(r);
+        return dd == null ? 0.8 : Math.pow(Math.max(0.05, 1 - dd / VOICE_RANGE), 1.3);
       },
-      drop(id) { const p = this.peers.get(id); if (!p) return; try { p.pc.close(); } catch (_) {} p.audio.srcObject = null; this.peers.delete(id); this.speaking.delete(id); },
-      part(id) { this.drop(id); this.speaking.delete(id); },
-      // does the channel being talked on reach this peer?
-      reaches(id) {
-        const r = roster.get(id); if (!r) return false;
-        if (this.ch === 'room') return true;
-        if (this.ch === 'crew') { const mine = me && me.crew ? me.crew.tag : ''; return !!mine && r.crew === mine; }
-        const dd = dist(r); return dd != null && dd <= VOICE_RANGE;
-      },
-      gate(id, p) { if (p.sender) { const t = this.talking && this.mic && this.reaches(id) ? this.mic : null; if (p.sender.track !== t) p.sender.replaceTrack(t).catch(() => {}); } },
       ptt(down) {
-        if (!this.on) { if (down) sysLine('Voice is off: turn it on in the M panel.', true); return; }
+        if (!this.on) { if (down) sysLine('Your microphone is off: turn voice on in the M panel.', true); return; }
         if (this.talking === down) return;
         this.talking = down; say({ t: 'talk', ch: this.ch, on: down });
-        for (const [id, p] of this.peers) this.gate(id, p);
         renderTalk();
       },
       talk(from, ch, on) { if (on) this.speaking.set(from, ch); else this.speaking.delete(from); renderTalk(); },
+      part(id) { this.speaking.delete(id); },
+      signal() {},                                         // WebRTC signalling: no longer used
       tick() {
-        if (!this.on) return;
-        const want = this.wanted(), keep = new Set(want), now = performance.now();
-        for (const id of want) if (!this.peers.has(id) && pid < id) this.call(id);       // the lower id calls
-        for (const id of want) if (!this.peers.has(id) && pid > id && !(this._asked && now - (this._asked.get(id) || 0) < 8000)) {
-          (this._asked = this._asked || new Map()).set(id, now); say({ t: 'rtc', to: id, d: { hey: 1 } }); }   // the other side calls
-        for (const [id, p] of this.peers) {
-          if (!roster.has(id) || (!keep.has(id) && now - p.since > 15000 && this.peers.size > MAX_PEERS)) { say({ t: 'rtc', to: id, d: { bye: 1 } }); this.drop(id); continue; }
-          this.gate(id, p);
-          // what this player hears: who is talking to them, and how loud
-          const ch = this.speaking.get(id), r = roster.get(id);
-          let vol = 0;
-          if (ch === 'room') vol = 1;
-          else if (ch === 'crew') vol = me && me.crew && r && r.crew === me.crew.tag ? 1 : 0;
-          else if (ch === 'near') { const dd = dist(r); vol = dd == null ? 0 : Math.pow(Math.max(0, 1 - dd / VOICE_RANGE), 1.3); }
-          p.audio.volume = Math.max(0, Math.min(1, vol));
-        }
+        const now = performance.now();
+        for (const [g, s] of this.spk) if (now - s.last > 120000) { try { s.dec && s.dec.close(); } catch (_) {} try { s.gain.disconnect(); } catch (_) {} this.spk.delete(g); }
         renderTalk();
       },
     };
-    // "hey": the other side wants a call and we are the caller (the lower id)
-    const sig0 = V.signal.bind(V);
-    V.signal = (from, d) => { if (d && d.hey) { if (V.on && pid < from && !V.peers.has(from)) V.call(from); return; } return sig0(from, d); };
     setInterval(() => V.tick(), 500);
+    // sound needs a key press or a click first (browser rule): the first one starts the listening side
+    const unlock = () => { if (V.hear && hasCodecs) V.audio(); };
+    addEventListener('pointerdown', unlock, true); addEventListener('keydown', unlock, true);
     // mic level in the panel
     (function meter() { requestAnimationFrame(meter); const el = document.getElementById('sxMeter');
       if (!el || !V.analyser) return; const a = new Uint8Array(V.analyser.fftSize); V.analyser.getByteTimeDomainData(a);
@@ -524,8 +517,12 @@
     function renderTalk() {
       let h = '';
       if (V.talking) h += '<span class="me">🎙 ' + CHN[V.ch] + '</span>';
-      for (const [id, ch] of V.speaking) { const r = roster.get(id); const p = V.peers.get(id);
-        if (r && p && p.audio.volume > 0.02) h += '<span>🔊 ' + esc((r.crew ? '[' + r.crew + '] ' : '') + r.name) + ' <small style="color:#9aa6b3">' + CHN[ch] + '</small></span>'; }
+      const now = performance.now();
+      for (const [g, sp] of V.spk) {                      // heard in the last moment, and not silent here
+        if (now - sp.last > 400 || sp.gain.gain.value < 0.02) continue;
+        const r = [...roster.values()].find(x => (x.gid >>> 0) === g);
+        h += '<span>🔊 ' + esc(r ? (r.crew ? '[' + r.crew + '] ' : '') + r.name : 'Player') + ' <small style="color:#9aa6b3">' + CHN[sp.ch] + '</small></span>';
+      }
       if (talkEl._h !== h) { talkEl._h = h; talkEl.innerHTML = h; }
     }
 
