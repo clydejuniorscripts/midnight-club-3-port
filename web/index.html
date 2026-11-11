@@ -1205,15 +1205,8 @@
       };
       // the direction of travel on the map: the heading is the car's back row, so the reverse
       const mapDir = h => Math.atan2(-Math.sin(h) * (cal.flipZ ? -1 : 1), -Math.cos(h) * (cal.flipX ? -1 : 1));
-      for (const [id, o] of others) if (now - o.t <= GONE_MS) {
-        // friends in their colour with their name beside the arrow; everyone else yellow, no names
-        const st = styleOf(id), fr = !!(st && st.friend);
-        fb(o.sx ?? o.x, o.sz ?? o.z, fr && st.color ? st.color : '#ffe83a', mapDir(o.h || 0), false);
-        if (fr) { const [u, v] = uv(o.sx ?? o.x, o.sz ?? o.z), px = u * S, py = v * S;
-          if (px > -30 && px < S + 30 && py > -30 && py < S + 30) {
-            fctx.font = '700 15px Verdana'; fctx.textAlign = 'left'; fctx.lineWidth = 4; fctx.strokeStyle = '#000';
-            fctx.fillStyle = st.color || '#fff'; fctx.strokeText(o.name || '', px + 16, py + 5); fctx.fillText(o.name || '', px + 16, py + 5); } }
-      }
+      // everyone yellow, no names (friends are drawn over this by social.js's own overlay)
+      for (const [id, o] of others) if (now - o.t <= GONE_MS) fb(o.sx ?? o.x, o.sz ?? o.z, '#ffe83a', mapDir(o.h || 0), false);
       if (prev) fb(prev[0], prev[2], '#ff2e2e', null, true);
     }
 
