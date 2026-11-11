@@ -1600,7 +1600,7 @@
     // when that card fades at the main menu this one is already in place over the menus.
     function joinShow(boot) {
       if (join.on) return;
-      join.on = true; join.t0 = vnow(); join.t0Load = 0; join.boot = !!boot;
+      join.on = true; join.t0 = vnow(); join.t0Load = 0; join.boot = !!boot; join.seq = null;
       jEl.classList.remove('gone', 'fail'); jEl.classList.add('on'); jEl.classList.toggle('under', !!boot);
       joinSay('Joining online…', 'Getting you into free-roam with everyone online.', 6);
       clearInterval(join.iv); join.iv = setInterval(joinTick, 250);
@@ -1622,7 +1622,14 @@
       // the city loads at the game's pace: a covered window (one frame a second) needs far longer
       const slow = performance.now() - mc3frame.at < 4000 && mc3frame.ms > 600;
       if (slow && !join.slowSaid) { join.slowSaid = true; jNote.textContent = 'The game is running very slowly — keep this tab in front: browsers slow down a covered or minimized window.'; }
-      let live = false; try { live = !!(window.mc3ghost && mc3ghost.engine && mc3ghost.engine.live); } catch (_) {}
+      // driving = the game's minimap hook reports the player (its counter moves). Read here, not
+      // only through mc3ghost's live flag, which is refreshed from a requestAnimationFrame loop
+      // that a covered or minimized window doesn't run: the card then waited out its timeout.
+      let live = false;
+      try {
+        const e = window.mc3ghost && mc3ghost.engine;
+        if (e) { live = !!e.live; if (join.seq != null && e.selfSeq !== join.seq && m === 0) live = true; join.seq = e.selfSeq; }
+      } catch (_) {}
       if (live && m === 0) { reportCar(); joinHide('driving'); return; }
       if (m === 0 && !st.busy) {
         if (!join.t0Load) { join.t0Load = now; joinSay('Loading San Diego…', 'The city is loading — you will spawn in free-roam.'); }
