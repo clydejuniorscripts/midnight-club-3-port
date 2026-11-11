@@ -1270,7 +1270,7 @@
       // crowd limit (table v6 +1176 car_max): cars for other players by the game's frame rate --
       // under 18 fps 4, under 25 fps 6, else 8 -- from the renderer's frame count over ~3 s, so a
       // moment's hitch doesn't change it
-      if (u[i] >= 6) {
+      if (u[i] >= 7) {                                         // v7: car_max exists (v6 engines end before it)
         const rc = renderCount();
         if (rc >= 0) {
           if (!fpsAt || now - fpsAt > 3000) { if (fpsAt && rc > fpsN) fpsVal = (rc - fpsN) * 1000 / (now - fpsAt); fpsAt = now; fpsN = rc; }
@@ -1624,7 +1624,7 @@
              // real cars, stage 1 (minimap_ghosts.inc.c pc_*; table +1156..+1172): realCar(1) builds a
              // car of your own model beside you, realCar(2) hides it; realCar() reads the state
              realCar(req, side) { const p = table(); if (!p) return null; const u = new Uint32Array(wasmMemory.buffer), f = new Float32Array(wasmMemory.buffer), i = p >>> 2;
-               if (u[i] < 6) return 'engine without real cars';
+               if (u[i] < 7) return 'engine without real cars';
                if (side) f[i + 293] = side; if (req) u[i + 289] = req;
                return { state: u[i + 290].toString(16), veh: u[i + 291].toString(16), car: u[i + 292].toString(16) }; } };
   })();

@@ -115,7 +115,7 @@ static struct mc3_ghost_table {
     uint32_t gclass[MC3_GHOSTS]; /* +1092 the page: what kind of car ghost i chose (1 car,
                              *       2 truck/SUV, 3 van; 0 unknown), so the borrowed traffic car
                              *       is the nearest kind the city has (model_for) */
-    /* -- real cars, stage 1 (a proof: one extra car of the local player's own model) -- */
+    /* -- version 7: real cars, stage 1 (a proof: one extra car of the local player's own model) -- */
     uint32_t pc_req;        /* +1156 the page: 1 = build it, 2 = take it away */
     uint32_t pc_state;      /* +1160 0 none, 1 built and drawn, 0xE.. failed at a step */
     uint32_t pc_veh;        /* +1164 its vehicle object (VEH) */
@@ -123,7 +123,7 @@ static struct mc3_ghost_table {
     float    pc_side;       /* +1172 how far to the local car's side it stands (units; 0 = 4) */
     uint32_t car_max;       /* +1176 the page: other players' cars to draw at most (1..8; 0 = 8),
                              *       from the frame rate; the nearest players get them */
-} s_ghosts = { .version = 6, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
+} s_ghosts = { .version = 7, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
 
 EMSCRIPTEN_KEEPALIVE void *web_ghost_table(void) { return &s_ghosts; }
