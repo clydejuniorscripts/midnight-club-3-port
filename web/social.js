@@ -285,6 +285,7 @@
       else if (nameNote) h += '<div class="note err">' + esc(nameNote) + '</div>';
       else h += '<div class="row"><b>' + esc(gname) + '</b><button data-op="claim">Claim this name</button></div><div class="dim">Claimed, nobody else can use it' +
                 (me && me.claimed ? ' (you hold <b>' + esc(me.claimed) + '</b> now; claiming moves it)' : '') + '.</div>';
+      h += '<div class="row"><label class="dim"><input type="checkbox" id="sxNames"' + (hideNames ? '' : ' checked') + '> Show other players&#39; names over their cars (friends always)</label></div>';
       h += '<h3 class="sec">CREW</h3>';
       if (!ws || ws.readyState !== 1) h += '<div class="dim">Connecting to the crew server…</div>';
       else if (!c) {
@@ -348,6 +349,7 @@
     });
     panel.addEventListener('change', e => {
       if (e.target.id === 'sxOpen') crewOp('open', { open: e.target.checked });
+      if (e.target.id === 'sxNames') S.hideNames = !e.target.checked;
       if (e.target.id === 'sxVch') { S.voice.ch = e.target.value; lsSet('mc3.voicech', e.target.value); }
       if (e.target.tagName === 'SELECT' || e.target.type === 'checkbox') e.target.blur();
     });
@@ -561,6 +563,10 @@
       if (port !== 0 || !qHeld || !st) return st;
       const o = st.slice(); o[0] &= ~(0x20 | 0x1 | 0x2 | 0x4 | 0x8); o[5] = 0; o[6] = 0; return o;   // BACK, d-pad; RB, LB
     };
+    // Other players' names over their cars: on, or off (friends' names stay). The tags are
+    // drawn by the page (index.html drawTags), which reads mc3social.hideNames.
+    let hideNames = lsGet('mc3.hidenames') === '1';
+    Object.defineProperty(S, 'hideNames', { get: () => hideNames, set: v => { hideNames = !!v; lsSet('mc3.hidenames', hideNames ? '1' : ''); renderPanel(); } });
     S.quick = { get list() { return QUICK; }, send: quickSend };
     function quickHtml() {
       let h = '<h3 class="sec">QUICK CHAT</h3><div class="dim">Keys 1-8, or hold Back on a controller + d-pad / LB / RB.</div>';
