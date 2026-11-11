@@ -11,8 +11,8 @@ and the cars the engine puts in the world for them -- without a second player.
 Stops when the file bots.off appears beside this script (tools_bots.sh stop), or on Ctrl+C.
 A bot takes a place in the room like a player (the relay allows 8 per room).
 
-Frame (little-endian, 47 bytes): 'GHST', u8 1, u32 id, f32 x, f32 y, f32 z, f32 heading,
-10 bytes of name, 2 of country code, 10 of crew name. heading: the page turns it into the forward row of a car matrix
+Frame (little-endian, 55 bytes): 'GHST', u8 1, u32 id, f32 x, f32 y, f32 z, f32 heading,
+10 bytes of name, 2 of country code, 10 of crew name, f32 velocity x, f32 velocity z. heading: the page turns it into the forward row of a car matrix
 (cos, sin), and that row points out of the BACK of a car in this game, so a bot sends the
 direction opposite to its travel.
 """
@@ -56,10 +56,10 @@ def route_at(route, s):
             return x0 + (x1 - x0) * f, z0 + (z1 - z0) * f, dx, dz
         s -= L
 
-def frame(bot_id, x, y, z, heading, name, cc="", crew=""):
-    # ..., 10 bytes of name, 2 of country (ISO 3166), 10 of crew name
-    return struct.pack("<4sBIffff10s2s10s", b"GHST", 1, bot_id, x, y, z, heading,
-                       name.encode()[:10], cc.encode()[:2], crew.encode()[:10])
+def frame(bot_id, x, y, z, heading, name, cc="", crew="", vx=0.0, vz=0.0):
+    # ..., 10 bytes of name, 2 of country (ISO 3166), 10 of crew name, velocity x z (units/s)
+    return struct.pack("<4sBIffff10s2s10sff", b"GHST", 1, bot_id, x, y, z, heading,
+                       name.encode()[:10], cc.encode()[:2], crew.encode()[:10], vx, vz)
 
 async def bot(session, relay, room, k):
     name = NAMES[k % len(NAMES)]
@@ -78,7 +78,8 @@ async def bot(session, relay, room, k):
                     s += speed * dt
                     x, z, vx, vz = route_at(route, s)
                     await ws.send_bytes(frame(bot_id, x, ROAD_Y, z, math.atan2(-vz, -vx), name,
-                                              FLAGS[k % len(FLAGS)], CREWS[k % len(CREWS)]))
+                                              FLAGS[k % len(FLAGS)], CREWS[k % len(CREWS)],
+                                              vx * speed, vz * speed))
                     await asyncio.sleep(0.066)
         except Exception as e:                                         # relay restarting, room full, ...
             print(f"{name}: {e!r}; retrying", flush=True)

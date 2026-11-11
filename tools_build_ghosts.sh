@@ -9,7 +9,7 @@ if [ "${NORELIFT:-0}" != "1" ]; then
   date +"relift start %T"
   LIFT_ONLY=1 bash tools/regen.sh > work-dub/logs/relift_ghosts.log 2>&1
   echo "relift exit $?"; tail -2 work-dub/logs/relift_ghosts.log
-  grep -E 'sub_000B0A50|sub_00079C30|sub_00079B40|sub_00203C80|sub_00202F30' work-dub/gen/.manual_overrides
+  grep -E 'sub_000B0A50|sub_00079C30|sub_00079B40|sub_00203C80|sub_00202F30|sub_0006DFB0' work-dub/gen/.manual_overrides
   grep -l 'void sub_000B0A50_gen(void)' work-dub/gen/recomp_*.c
   grep -c 'void sub_000AE9E0(void)' work-dub/gen/recomp_*.c | head -3
 fi

@@ -100,7 +100,8 @@ static struct mc3_ghost_table {
     uint32_t quiet_removed; /* +1036 traffic cars taken off the streets */
     uint32_t peds_skipped;  /* +1040 city loads without pedestrians */
     uint32_t peds_far;      /* +1044 pedestrian updates given a viewer outside the city */
-} s_ghosts = { .version = 5, .cars_on = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
+    uint32_t cars_same_model; /* +1048 1 = a player's car is the same model on every screen */
+} s_ghosts = { .version = 5, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
 
 EMSCRIPTEN_KEEPALIVE void *web_ghost_table(void) { return &s_ghosts; }
@@ -488,7 +489,7 @@ static void cars_frame(uint32_t mgr, float now)
             }
             ext = now - s_car_tgt[k].t;
             if (!(ext > 0.0f)) ext = 0.0f;
-            if (ext > 0.35f) ext = 0.35f;
+            if (ext > 0.5f) ext = 0.5f;
             tx = gh[i].x + gvx * ext; ty = gh[i].y + s_ghosts.car_yoff; tz = gh[i].z + gvz * ext;
         }
         hl = sqrtf(gh[i].fx * gh[i].fx + gh[i].fz * gh[i].fz);
@@ -496,10 +497,14 @@ static void cars_frame(uint32_t mgr, float now)
         dx = tx - c->x; dz = tz - c->z;
         if (dx * dx + dz * dz > 60.0f * 60.0f) {     /* the player jumped (respawn): no glide across town */
             c->x = tx; c->y = ty; c->z = tz; c->vx = c->vy = c->vz = 0.0f; c->hx = hx; c->hz = hz;
-        } else if (dt > 0.0f) {          /* a critically damped spring towards the player */
-            a = w * w * (tx - c->x) - 2.0f * w * c->vx; c->vx += a * dt; c->x += c->vx * dt;
-            a = w * w * (ty - c->y) - 2.0f * w * c->vy; c->vy += a * dt; c->y += c->vy * dt;
-            a = w * w * (tz - c->z) - 2.0f * w * c->vz; c->vz += a * dt; c->z += c->vz * dt;
+        } else if (dt > 0.0f) {          /* a critically damped spring towards the player, matching
+                                          * their velocity too: a spring on position alone trails a
+                                          * moving target by 2/w seconds (0.2 s, ~5 m at speed) */
+            float gvx = s_ghosts.gvel[i][0], gvz = s_ghosts.gvel[i][1];
+            if (!isfinite(gvx) || !isfinite(gvz) || gvx * gvx + gvz * gvz > 200.0f * 200.0f) gvx = gvz = 0.0f;
+            a = w * w * (tx - c->x) + 2.0f * w * (gvx - c->vx); c->vx += a * dt; c->x += c->vx * dt;
+            a = w * w * (ty - c->y) - 2.0f * w * c->vy;         c->vy += a * dt; c->y += c->vy * dt;
+            a = w * w * (tz - c->z) + 2.0f * w * (gvz - c->vz); c->vz += a * dt; c->z += c->vz * dt;
             kh = 8.0f * dt; if (kh > 1.0f) kh = 1.0f;
             if (c->hx * hx + c->hz * hz < -0.5f) { c->hx = hx; c->hz = hz; }  /* turned right round: no spin */
             else {
@@ -709,15 +714,96 @@ void sub_00203C80(void)
 }
 
 /* sub_00079B40(mgr; car), ret 4, returns al: takes a car whose road position is out of
- * every viewer's range out of the world. A borrowed car stays. */
+ * every viewer's range out of the world. A borrowed car stays, and so does a spare (the
+ * city only makes new cars where roads come into range, so a lost spare can mean a player
+ * who arrives while nobody moves gets no car). */
 void sub_00079B40(void)
 {
     uint32_t veh = MEM32(g_esp + 0x04u);
-    if (car_slot_of(veh) >= 0) {
+    if (car_slot_of(veh) >= 0 || (s_ghosts.quiet && spare_of(veh) >= 0)) {
         g_eax &= 0xFFFFFF00u;            /* al = 0: nothing removed */
         g_esp += 8;                      /* ret 4 */
         return;
     }
     sub_00079B40_gen();
+}
+
+/* -- The same model for a player on every screen -----------------------------------
+ * A borrowed traffic car is whatever model the city made, so one player looked different on
+ * every screen. Each loaded traffic type has a name ([type+0xC], e.g. "va_civic_sh"); the
+ * loaded types are [[mgr+0x30] + i*4], i < (u16)[mgr+0x34], one fixed set per city and time
+ * of day (tune/traffic/<city>/<city>_<tod>.density), so the same on every client in the same
+ * city. A player's model: their id hashed over those names, sorted, leaving out trucks
+ * with trailers (kind [type+0x294] == 6) and anything longer than a car (half length
+ * [type+0x298] > 2.4). The car's type cannot simply be changed: spawning and despawning
+ * file the car under its type ([type+0x5C]) and its road link counts its type's length.
+ * So it is changed only while the car is drawn -- the drawable's draw, sub_0006DFB0 (thiscall,
+ * ecx = car + 0x10, vtable 0x416D24 [0x10]), reads the model from [car+0x138] (and +0x20,
+ * the variant byte +0xB5) -- and put back right after. Nothing else sees it. */
+extern void sub_0006DFB0_gen(void);
+static uint32_t s_model_mgr, s_model_n, s_model_types[64];
+
+static int model_name_cmp(uint32_t a, uint32_t b)       /* strcmp of two guest C strings */
+{
+    uint32_t k;
+    if (!ghost_va_ok(a) || !ghost_va_ok(b)) return (int)(a > b) - (int)(a < b);
+    for (k = 0; k < 64; k++) {
+        uint8_t x = MEM8(a + k), y = MEM8(b + k);
+        if (x != y) return (int)x - (int)y;
+        if (!x) return 0;
+    }
+    return 0;
+}
+
+static void model_list(uint32_t mgr)                    /* the car types, by name */
+{
+    uint32_t arr, n, i, j;
+    s_model_mgr = mgr; s_model_n = 0;
+    if (!ghost_va_ok(mgr)) return;
+    arr = MEM32(mgr + 0x30u); n = MEM16(mgr + 0x34u);
+    if (!ghost_va_ok(arr) || n > 256) return;
+    for (i = 0; i < n && s_model_n < 64; i++) {
+        uint32_t ty = MEM32(arr + 4u * i);
+        if (!ghost_va_ok(ty) || !ghost_va_ok(MEM32(ty + 0xCu))) continue;
+        if (MEM32(ty + 0x294u) == 6u || !(MEMF(ty + 0x298u) > 0.5f) || MEMF(ty + 0x298u) > 2.4f) continue;
+        for (j = s_model_n; j > 0 && model_name_cmp(MEM32(s_model_types[j - 1] + 0xCu), MEM32(ty + 0xCu)) > 0; j--)
+            s_model_types[j] = s_model_types[j - 1];
+        s_model_types[j] = ty; s_model_n++;
+    }
+}
+
+static uint32_t model_hash(uint32_t h)
+{
+    h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16;
+    return h;
+}
+
+static uint32_t model_for(uint32_t id)
+{
+    uint32_t h = id;
+    uint32_t mgr = ghost_va_ok(MEM32(0x004CA64Cu)) ? MEM32(MEM32(0x004CA64Cu) + 8u) : 0;
+    if (mgr != s_model_mgr || !s_model_n) model_list(mgr);
+    if (!s_model_n) return 0;
+    h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16;
+    return s_model_types[h % s_model_n];
+}
+
+void sub_0006DFB0(void)
+{
+    uint32_t veh = g_ecx - 0x10u, want = 0, t138 = 0, t20 = 0;
+    uint8_t b5 = 0, c16c = 0;
+    int slot = car_slot_of(veh);
+    if (slot >= 0 && s_ghosts.car[slot].age && s_ghosts.cars_same_model)
+        want = model_for(s_ghosts.car[slot].id);
+    if (want && want != MEM32(veh + 0x138u)) {
+        t138 = MEM32(veh + 0x138u); t20 = MEM32(veh + 0x20u); b5 = MEM8(veh + 0xB5u); c16c = MEM8(veh + 0x16Cu);
+        MEM32(veh + 0x138u) = want; MEM32(veh + 0x20u) = want; MEM8(veh + 0xB5u) = 0;
+        /* the paint: the spawner rolls a colour slot 0..7 into +0x16C (sub_0006F9A0); here it
+         * comes from the player's id too, so the colour matches on every screen as well */
+        MEM8(veh + 0x16Cu) = (uint8_t)((model_hash(s_ghosts.car[slot].id ^ 0x5bd1e995u) >> 8) & 7u);
+        s_ghosts.car[slot].type = want;
+    } else want = 0;
+    sub_0006DFB0_gen();                  /* the game's own draw; pops its argument */
+    if (want) { MEM32(veh + 0x138u) = t138; MEM32(veh + 0x20u) = t20; MEM8(veh + 0xB5u) = b5; MEM8(veh + 0x16Cu) = c16c; }
 }
 /* <<< mc3-web-port: minimap ghosts */
