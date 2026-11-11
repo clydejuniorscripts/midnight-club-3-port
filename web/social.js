@@ -165,8 +165,8 @@
     let chatCh = ['room', 'crew', 'near'].includes(lsGet('mc3.chatch')) ? lsGet('mc3.chatch') : 'room';
     const css = document.createElement('style');
     css.textContent =
-      '#mc3chat{position:fixed;left:16px;bottom:24%;width:min(480px,calc(100vw - 32px));z-index:45;pointer-events:none;font:600 14px/1.35 Verdana,Geneva,sans-serif;color:#fff}' +
-      '#mc3chat .lines{display:flex;flex-direction:column;gap:2px;max-height:40vh;overflow:hidden;justify-content:flex-end}' +
+      '#mc3chat{position:fixed;left:16px;bottom:37%;width:min(480px,calc(100vw - 32px));z-index:45;pointer-events:none;font:600 14px/1.35 Verdana,Geneva,sans-serif;color:#fff}' +
+      '#mc3chat .lines{display:flex;flex-direction:column;gap:2px;max-height:30vh;overflow:hidden;justify-content:flex-end}' +
       '#mc3chat .ln{padding:2px 8px;border-radius:5px;text-shadow:0 1px 2px #000,0 0 6px rgba(0,0,0,.9);transition:opacity 1.2s;word-wrap:break-word}' +
       '#mc3chat.open .ln{opacity:1!important;background:rgba(0,0,0,.35)}' +
       '#mc3chat .ch{font-size:10px;letter-spacing:1px;margin-right:6px;padding:1px 5px;border-radius:3px;background:rgba(0,0,0,.5)}' +
