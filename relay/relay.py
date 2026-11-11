@@ -31,6 +31,7 @@ import social              # identity, crews, chat, voice signalling (social.py)
 MAX_ROOM = int(os.environ.get("MC3_MAX_ROOM", 64))
 GHST = b"GHST"
 CREW_AT, CREW_LEN = 37, 10 # the crew name in a position frame (web/index.html mc3ghost)
+NAME_AT, NAME_LEN = 25, 10 # the player's name in it
 MAX_FRAME = 64 * 1024      # bytes per message
 RATE_BYTES = 1_000_000     # per-socket bytes/sec ceiling (>> the ~24 KB/s expected)
 RATE_MSGS = 400            # per-socket messages/sec ceiling
@@ -74,6 +75,8 @@ async def ws_relay(request, kind):
     # listen=0: a sender only (test bots, bots.py): nothing is forwarded to it, and it takes
     # no place in the room -- 200 of them can stress the players without filling the room
     # or being sent each other's 600,000 frames a second. It is not counted in /players.
+    if social.ip_banned(social.client_ip(request)):
+        return web.Response(status=403, text="banned")
     listen = request.query.get("listen", "1") != "0"
     room = rooms[room_id]
     if listen and _listeners(room) >= MAX_ROOM:
@@ -126,12 +129,19 @@ async def ws_relay(request, kind):
                     # a position frame: note where this player is (nearby chat), and make the
                     # crew it shows the player's real crew (social.py), not whatever was typed
                     gid, x, _y, z = struct.unpack_from("<Ifff", data, 5)
+                    if social.blocked(room_id, gid):        # a banned player
+                        break
                     social.note_pos(room_id, gid, x, z)
                     if me.listen and len(data) >= CREW_AT + CREW_LEN:
-                        tag = social.crew_for_gid(room_id, gid)
-                        b = (tag or "").encode("ascii", "ignore")[:CREW_LEN].ljust(CREW_LEN, bytes(1))
-                        if data[CREW_AT:CREW_AT + CREW_LEN] != b:
-                            data = data[:CREW_AT] + b + data[CREW_AT + CREW_LEN:]
+                        # name (a claimed name is only its owner's) and crew, as the relay knows
+                        # them; a ghost with no verified player behind it shows no crew
+                        ident = social.ghost_ident(room_id, gid)
+                        cb = (ident[1] if ident else "").encode("ascii", "ignore")[:CREW_LEN].ljust(CREW_LEN, bytes(1))
+                        if ident:
+                            nb = ident[0].encode("ascii", "ignore")[:NAME_LEN].ljust(NAME_LEN, bytes(1))
+                            data = data[:NAME_AT] + nb + data[NAME_AT + NAME_LEN:CREW_AT] + cb + data[CREW_AT + CREW_LEN:]
+                        elif data[CREW_AT:CREW_AT + CREW_LEN] != cb:
+                            data = data[:CREW_AT] + cb + data[CREW_AT + CREW_LEN:]
                 for peer, m in list(room.items()):
                     if peer is ws or peer.closed or not m.listen:
                         continue

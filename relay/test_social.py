@@ -159,6 +159,49 @@ async def main():
         j = await r.json(); check(j["ok"] and j["me"]["crew"]["tag"] == "Web Crew", "POST /crew create")
         r = await sess.post(f"http://{srv.host}:{srv.port}/crew", json={"pid": c.pid, "key": "wrongwrongwrong1", "op": "leave"})
         check(r.status == 403, "POST /crew with the wrong key is refused")
+
+        # 6. claimed names, bans, mutes
+        H = f"http://{srv.host}:{srv.port}"
+        e, f = P("Eddie"), P("Eddie")
+        await e.open(sess, base); await asyncio.sleep(0.1)
+        await e.say(t="claim"); await asyncio.sleep(0.1)
+        check(e.last_me()["claimed"] == "Eddie", "claim a name")
+        await f.open(sess, base); await asyncio.sleep(0.15)
+        nm = f.got(t="name")
+        check(nm and nm[0]["name"].startswith("P-"), f"someone else asking for a claimed name gets a stand-in: {nm[0]['name'] if nm else None}")
+        a.frames.clear()
+        await f.lan.send_bytes(ghst(f.gid, 0.0, 0.0)); await asyncio.sleep(0.15)
+        fr = [x for x in frames_of(a) if struct.unpack_from("<I", x, 5)[0] == f.gid]
+        check(fr and fr[-1][25:35].rstrip(bytes(1)).startswith(b"P-"), "the impostor's frames carry the stand-in name")
+        await f.say(t="claim"); await asyncio.sleep(0.1)
+        check(not f.last_me()["claimed"], "a stand-in name can't be claimed")
+        # admin: local only
+        r = await sess.get(f"{H}/admin/find?q=eddie", headers={"Cf-Connecting-Ip": "1.2.3.4"})
+        check(r.status == 403, "admin refused through the tunnel")
+        rows = await (await sess.get(f"{H}/admin/find?q=eddie")).json()
+        check(any(x["claimed"] == "Eddie" for x in rows), "admin find by claimed name")
+        # mute
+        await sess.post(f"{H}/admin/mute", json={"pid": e.pid, "minutes": 5, "reason": "spam"}); await asyncio.sleep(0.1)
+        a.msgs.clear(); await e.say(t="chat", ch="room", text="can you hear me"); await asyncio.sleep(0.1)
+        check(not a.got(t="chat") and any("muted" in (m.get("text") or "") for m in e.got(t="sys")), "a muted player's chat goes nowhere")
+        await sess.post(f"{H}/admin/unmute", json={"pid": e.pid}); await e.say(t="chat", ch="room", text="back"); await asyncio.sleep(0.1)
+        check(a.got(t="chat"), "unmute")
+        # ban: kicked at once, frames dropped, told the number and reason, refused on return
+        await e.lan.send_bytes(ghst(e.gid, 0.0, 0.0)); await asyncio.sleep(0.05)
+        r = await (await sess.post(f"{H}/admin/ban", json={"pid": e.pid, "reason": "cheating", "days": 1})).json()
+        await asyncio.sleep(0.5)
+        bm = e.got(t="banned")
+        check(r["ok"] and bm and bm[0]["n"] == r["n"] and bm[0]["reason"] == "cheating" and bm[0]["until"], f"ban reaches the player: {bm}")
+        check(e.soc.closed, "banned player's chat socket closed")
+        await e.lan.send_bytes(ghst(e.gid, 0.0, 0.0)); await asyncio.sleep(0.3)
+        check(e.lan.closed, "banned player's position socket closed on its next frame")
+        e2 = P("Eddie"); e2.pid, e2.key = e.pid, e.key
+        await e2.open(sess, base, lan=False); await asyncio.sleep(0.15)
+        check(e2.got(t="banned"), "banned player refused when coming back")
+        await sess.post(f"{H}/admin/unban", json={"pid": e.pid})
+        e3 = P("Eddie"); e3.pid, e3.key = e.pid, e.key
+        await e3.open(sess, base, lan=False); await asyncio.sleep(0.15)
+        check(e3.last_me() and not e3.got(t="banned"), "unban")
     await srv.close()
     print("SUMMARY", "OK" if not fails else f"{fails} FAILED")
 

@@ -58,7 +58,15 @@ class DB:
                 role TEXT DEFAULT 'member', joined REAL);
             CREATE TABLE IF NOT EXISTS invites (crew INTEGER, pid TEXT, by TEXT, t REAL,
                 PRIMARY KEY (crew, pid));
+            CREATE TABLE IF NOT EXISTS names (namekey TEXT PRIMARY KEY, name TEXT NOT NULL,
+                pid TEXT UNIQUE NOT NULL, t REAL);
+            CREATE TABLE IF NOT EXISTS bans (n INTEGER PRIMARY KEY AUTOINCREMENT, pid TEXT, ip TEXT,
+                reason TEXT DEFAULT '', until REAL, t REAL, lifted REAL);
+            CREATE TABLE IF NOT EXISTS mutes (pid TEXT PRIMARY KEY, until REAL, reason TEXT DEFAULT '', t REAL);
         """)
+        cols = {r[1] for r in self.c.execute("PRAGMA table_info(players)")}
+        if "ip" not in cols:
+            self.c.execute("ALTER TABLE players ADD COLUMN ip TEXT DEFAULT ''")
 
     def q(self, sql, *a):
         return self.c.execute(sql, a).fetchall()
@@ -76,9 +84,9 @@ pos = {}                  # (room, gid) -> (x, z, t)
 
 
 class Client:
-    __slots__ = ("ws", "room", "pid", "gid", "name", "cc", "voice", "chat_t", "rtc_t", "rtc_n")
-    def __init__(self, ws, room):
-        self.ws = ws; self.room = room; self.pid = None; self.gid = 0
+    __slots__ = ("ws", "room", "pid", "gid", "name", "cc", "voice", "chat_t", "rtc_t", "rtc_n", "ip", "name_note")
+    def __init__(self, ws, room, ip=""):
+        self.ws = ws; self.room = room; self.pid = None; self.gid = 0; self.ip = ip; self.name_note = None
         self.name = "Player"; self.cc = ""; self.voice = False
         self.chat_t = []; self.rtc_t = 0.0; self.rtc_n = 0
 
@@ -117,7 +125,8 @@ def me_msg(pid):
     cr, role = crew_of(pid)
     inv = db.q("SELECT c.tag, c.name, i.by, p.name AS byname FROM invites i JOIN crews c ON c.id=i.crew "
                "LEFT JOIN players p ON p.pid=i.by WHERE i.pid=? ORDER BY i.t DESC LIMIT 10", pid)
-    return {"t": "me", "pid": pid, "crew": crew_info(cr) if cr else None, "role": role,
+    cl = db.one("SELECT name FROM names WHERE pid=?", pid)
+    return {"t": "me", "pid": pid, "crew": crew_info(cr) if cr else None, "role": role, "claimed": cl["name"] if cl else None,
             "invites": [{"tag": r["tag"], "name": r["name"], "by": r["byname"] or "Player"} for r in inv]}
 
 
@@ -183,20 +192,32 @@ def note_pos(room, gid, x, z):
 _gid_tag = {}             # (room, gid) -> (tag, t): which crew a ghost may wear, cached 2 s
 
 
-def crew_for_gid(room, gid):
-    """The crew tag the ghost gid may show, '' for none, None if no verified player has it."""
+def ghost_ident(room, gid):
+    """(name, crew tag) the ghost gid may show; None if no verified player has it. Cached 2 s."""
     now = time.monotonic()
     hit = _gid_tag.get((room, gid))
     if hit and now - hit[1] < 2.0:
         return hit[0]
-    tag = None
+    ident = None
     for c in clients.values():
         if c.room == room and c.gid == gid and c.pid:
-            tag = tag_of(c.pid); break
-    _gid_tag[(room, gid)] = (tag, now)
+            ident = (c.name, tag_of(c.pid)); break
+    _gid_tag[(room, gid)] = (ident, now)
     if len(_gid_tag) > 4096:
         _gid_tag.clear()
-    return tag
+    return ident
+
+
+def crew_for_gid(room, gid):
+    i = ghost_ident(room, gid)
+    return None if i is None else i[1]
+
+
+blocked_gids = set()       # (room, gid) of banned players: the relay drops their frames, closes them
+
+
+def blocked(room, gid):
+    return (room, gid) in blocked_gids
 
 
 def _where(c):
@@ -310,17 +331,21 @@ def hello(c, m):
         return "bad id"
     kh = hashlib.sha256(key.encode()).hexdigest()
     row = db.one("SELECT keyhash FROM players WHERE pid=?", pid)
-    c.name = _clean(m.get("name"), 10) or "Player"
-    c.cc = _clean(m.get("cc"), 2, r"[^A-Z]") if len(_clean(m.get("cc"), 2, r"[^A-Z]")) == 2 else ""
-    now = time.time()
-    if row is None:
-        db.x("INSERT INTO players (pid, keyhash, name, cc, created, seen) VALUES (?,?,?,?,?,?)", pid, kh, c.name, c.cc, now, now)
-    elif row["keyhash"] != kh:
+    if row is not None and row["keyhash"] != kh:
         return "this player id belongs to another browser"
-    else:
-        db.x("UPDATE players SET name=?, cc=?, seen=? WHERE pid=?", c.name, c.cc, now, pid)
     try: c.gid = int(m.get("gid") or 0) & 0xFFFFFFFF
     except Exception: c.gid = 0
+    b = ban_of(pid, c.ip)
+    if b:
+        if c.gid: blocked_gids.add((c.room, c.gid))
+        return b
+    c.cc = _clean(m.get("cc"), 2, r"[^A-Z]") if len(_clean(m.get("cc"), 2, r"[^A-Z]")) == 2 else ""
+    c.name, c.name_note = name_check(pid, _clean(m.get("name"), 10) or "Player")
+    now = time.time()
+    if row is None:
+        db.x("INSERT INTO players (pid, keyhash, name, cc, created, seen, ip) VALUES (?,?,?,?,?,?,?)", pid, kh, c.name, c.cc, now, now, c.ip)
+    else:
+        db.x("UPDATE players SET name=?, cc=?, seen=?, ip=? WHERE pid=?", c.name, c.cc, now, c.ip, pid)
     c.voice = bool(m.get("voice"))
     c.pid = pid
     return None
@@ -330,6 +355,9 @@ def chat(c, m):
     text = _text(m.get("text"))
     if not text:
         return
+    mu = mute_of(c.pid)
+    if mu:
+        fan([c], {"t": "sys", "text": "You are muted%s%s." % (until_text(mu["until"]), (": " + mu["reason"]) if mu["reason"] else "")}); return
     now = time.monotonic()
     c.chat_t = [t for t in c.chat_t if now - t < CHAT_WINDOW]
     if len(c.chat_t) >= CHAT_BURST:
@@ -371,6 +399,8 @@ def rtc(c, m, kind):
     if kind == "rtc":
         out["d"] = m.get("d")
     else:                                            # talk: who is talking on which channel
+        if m.get("on") and mute_of(c.pid):
+            fan([c], {"t": "sys", "text": "You are muted: voice is off for you."}); return
         out["ch"] = m.get("ch") if m.get("ch") in ("room", "crew", "near") else "room"
         out["on"] = bool(m.get("on"))
     if to:                                           # one player: same room, or a crew mate anywhere
@@ -385,7 +415,7 @@ async def ws_social(request):
         return web.Response(status=409, text="room full")
     ws = web.WebSocketResponse(max_msg_size=64 * 1024, heartbeat=30)
     await ws.prepare(request)
-    c = Client(ws, room)
+    c = Client(ws, room, client_ip(request))
     clients[ws] = c
     try:
         async for msg in ws:
@@ -403,9 +433,13 @@ async def ws_social(request):
             if t == "hi":
                 was = c.pid
                 err = hello(c, m)
+                if isinstance(err, dict):            # banned
+                    await send(ws, err); await ws.close(); break
                 if err:
                     await send(ws, {"t": "err", "e": err}); continue
                 _gid_tag.clear()
+                if c.name_note:
+                    await send(ws, {"t": "name", "name": c.name, "note": c.name_note})
                 await send(ws, me_msg(c.pid))
                 await send(ws, {"t": "roster", "room": room, "players": [card(o) for o in in_room(room)]})
                 fan([o for o in in_room(room) if o is not c], {"t": "upd" if was else "join", "p": card(c)})
@@ -419,6 +453,10 @@ async def ws_social(request):
                 if text:
                     await send(ws, {"t": "sys" if ok else "err", "text": text, "e": None if ok else text})
             elif t == "me":
+                await send(ws, me_msg(c.pid))
+            elif t == "claim":
+                ok, text = claim_op(c, bool(m.get("on", True)))
+                await send(ws, {"t": "sys" if ok else "err", "text": text, "e": None if ok else text})
                 await send(ws, me_msg(c.pid))
             elif t == "crews":
                 await send(ws, {"t": "crews", "list": list_crews(str(m.get("q") or ""))})
@@ -435,6 +473,154 @@ async def ws_social(request):
             if cr:                                   # crew mates see who is online
                 refresh_people([o.pid for o in crew_clients(cr["id"])])
     return ws
+
+
+# --- claimed names, bans, mutes ---------------------------------------------------------------
+
+NAME_MIN = 3
+GUEST_RX = re.compile(r"^(player|p-|guest)", re.I)
+
+
+def client_ip(request):
+    return (request.headers.get("Cf-Connecting-Ip") or request.remote or "").strip()[:64]
+
+
+def _local_ip(ip):
+    return ip in ("", "127.0.0.1", "::1", "localhost") or ip.startswith(("172.", "10.", "192.168."))
+
+
+def until_text(until):
+    if not until:
+        return ""
+    return " until " + time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(until))
+
+
+def ban_of(pid, ip=""):
+    """the ban that applies to this player (by id, or by address if the ban has one), as the
+    message the page shows, else None"""
+    now = time.time()
+    r = db.one("SELECT * FROM bans WHERE lifted IS NULL AND (until IS NULL OR until > ?) AND (pid=? OR (ip != '' AND ip=?)) "
+               "ORDER BY n DESC LIMIT 1", now, pid, ip or "-")
+    if not r:
+        return None
+    return {"t": "banned", "n": r["n"], "reason": r["reason"] or "", "until": r["until"]}
+
+
+def ip_banned(ip):
+    """a ban that names this address (bans by address are only made on request: shared networks)"""
+    if not ip or _local_ip(ip):
+        return False
+    return bool(db.one("SELECT 1 FROM bans WHERE lifted IS NULL AND (until IS NULL OR until > ?) AND ip=?", time.time(), ip))
+
+
+def mute_of(pid):
+    r = db.one("SELECT * FROM mutes WHERE pid=?", pid)
+    if r and (r["until"] is None or r["until"] > time.time()):
+        return r
+    return None
+
+
+def name_check(pid, name):
+    """the name this player may use: their own claim, an unclaimed name, or (when someone else
+    claimed it) a stand-in -- with a note for the page"""
+    r = db.one("SELECT pid, name FROM names WHERE namekey=?", name.lower())
+    if r and r["pid"] != pid:
+        mine = db.one("SELECT name FROM names WHERE pid=?", pid)
+        if mine:
+            return mine["name"], "%s is another player's claimed name; you are %s (your claimed name)." % (name, mine["name"])
+        stand = ("P-" + pid[:4]).upper()[:10]
+        return stand, "%s is another player's claimed name; you show as %s until you pick another name." % (name, stand)
+    return name, None
+
+
+def claim_op(c, on):
+    if not on:
+        db.x("DELETE FROM names WHERE pid=?", c.pid)
+        return True, "You let go of your claimed name."
+    n = c.name
+    if len(n) < NAME_MIN or GUEST_RX.match(n):
+        return False, "Pick a name of your own (3-10 letters, not Player...) before claiming it."
+    r = db.one("SELECT pid FROM names WHERE namekey=?", n.lower())
+    if r and r["pid"] != c.pid:
+        return False, "%s is already claimed." % n
+    db.x("DELETE FROM names WHERE pid=?", c.pid)
+    db.x("INSERT INTO names (namekey, name, pid, t) VALUES (?,?,?,?)", n.lower(), n, c.pid, time.time())
+    return True, "The name %s is yours now: nobody else can use it." % n
+
+
+def kick(pid, msg):
+    for o in by_pid(pid):
+        if o.gid:
+            blocked_gids.add((o.room, o.gid))
+        fan([o], msg)
+        asyncio.get_event_loop().call_later(0.3, lambda w=o.ws: asyncio.ensure_future(w.close()))
+    _gid_tag.clear()
+
+
+# --- admin: local only (never through the tunnel); relay/admin.py drives it ----------------------
+
+def _admin_ok(request):
+    if request.headers.get("Cf-Connecting-Ip") or request.headers.get("Cf-Ray"):
+        return False
+    return (request.remote or "") in ("127.0.0.1", "::1")
+
+
+def _player_row(r):
+    on = online_pids()
+    cl = db.one("SELECT name FROM names WHERE pid=?", r["pid"])
+    return {"pid": r["pid"], "name": r["name"], "cc": r["cc"], "claimed": cl["name"] if cl else None,
+            "seen": r["seen"], "online": r["pid"] in on, "crew": tag_of(r["pid"]),
+            "ban": ban_of(r["pid"]), "muted": bool(mute_of(r["pid"]))}
+
+
+async def admin(request):
+    if not _admin_ok(request):
+        return web.Response(status=403, text="admin is local only")
+    act = request.match_info["act"]
+    a = dict(request.query)
+    if request.method == "POST":
+        try: a.update(await request.json())
+        except Exception: pass
+    now = time.time()
+    pid = str(a.get("pid") or "").lower()
+    if act == "find":
+        q = str(a.get("q") or "").lower()
+        rows = db.q("SELECT * FROM players WHERE lower(name) LIKE ? OR pid LIKE ? OR pid IN "
+                    "(SELECT pid FROM names WHERE namekey LIKE ?) ORDER BY seen DESC LIMIT 30", "%" + q + "%", q + "%", "%" + q + "%")
+        return web.json_response([_player_row(r) for r in rows])
+    if act == "bans":
+        return web.json_response([dict(r) for r in db.q("SELECT * FROM bans ORDER BY n DESC LIMIT 100")])
+    if act == "unban":
+        if a.get("n"):
+            db.x("UPDATE bans SET lifted=? WHERE n=?", now, int(a["n"]))
+        else:
+            db.x("UPDATE bans SET lifted=? WHERE pid=? AND lifted IS NULL", now, pid)
+        blocked_gids.clear()
+        return web.json_response({"ok": True})
+    if act == "unclaim":
+        db.x("DELETE FROM names WHERE namekey=?", str(a.get("name") or "").lower())
+        return web.json_response({"ok": True})
+    row = db.one("SELECT * FROM players WHERE pid=?", pid)
+    if not row:
+        return web.json_response({"ok": False, "text": "no such player id"}, status=404)
+    if act == "ban":
+        days = float(a.get("days") or 0)
+        ip = row["ip"] if a.get("ip") and not _local_ip(row["ip"] or "") else ""
+        cur = db.x("INSERT INTO bans (pid, ip, reason, until, t) VALUES (?,?,?,?,?)", pid, ip,
+                   str(a.get("reason") or "")[:200], now + days * 86400 if days > 0 else None, now)
+        kick(pid, ban_of(pid))
+        return web.json_response({"ok": True, "n": cur.lastrowid, "ip": ip or None})
+    if act == "mute":
+        mins = float(a.get("minutes") or 0)
+        until = now + mins * 60 if mins > 0 else None
+        db.x("INSERT OR REPLACE INTO mutes (pid, until, reason, t) VALUES (?,?,?,?)", pid, until, str(a.get("reason") or "")[:200], now)
+        for o in by_pid(pid):
+            fan([o], {"t": "sys", "text": "You are muted%s%s." % (until_text(until), (": " + a["reason"]) if a.get("reason") else "")})
+        return web.json_response({"ok": True})
+    if act == "unmute":
+        db.x("DELETE FROM mutes WHERE pid=?", pid)
+        return web.json_response({"ok": True})
+    return web.json_response({"ok": False, "text": "unknown action"}, status=400)
 
 
 # --- HTTP ------------------------------------------------------------------------------------
@@ -492,3 +678,4 @@ def install(app):
     app.router.add_get("/crew/{tag}", http_crew)
     app.router.add_post("/crew", http_crew_post)
     app.router.add_route("OPTIONS", "/crew", http_options)
+    app.router.add_route("*", "/admin/{act}", admin)

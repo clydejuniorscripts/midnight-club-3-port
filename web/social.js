@@ -95,7 +95,7 @@
                                            : ('ws://' + (location.hostname || 'localhost') + ':8090'));
 
     // ── State ──
-    let ws = null, room = null, me = null, roster = new Map(), crews = [], lastHello = '';
+    let ws = null, room = null, me = null, roster = new Map(), crews = [], lastHello = '', banned = null, nameNote = '';
     const S = window.mc3social = { get me() { return me; }, roster, get room() { return room; }, pid, gid, slot,
       chat: sendChat, crew: crewOp, open: openChat, close: closeChat, voice: null, _ws: () => ws, _testPos: null };
 
@@ -104,14 +104,14 @@
       try { ws = new WebSocket(RELAY + '/social?room=' + encodeURIComponent(room)); } catch (_) { ws = null; return; }
       const mine = ws;
       ws.onopen = () => { hello(true); };
-      ws.onclose = () => { if (ws === mine) { ws = null; roster.clear(); renderPanel(); setTimeout(connect, 3000); } };
+      ws.onclose = () => { if (ws === mine) { ws = null; roster.clear(); renderPanel(); if (!banned) setTimeout(connect, 3000); } };
       ws.onmessage = e => { if (e.data === 'pong') return; let m; try { m = JSON.parse(e.data); } catch (_) { return; } onMsg(m); };
     }
     function say(m) { if (ws && ws.readyState === 1) { ws.send(JSON.stringify(m)); return true; } return false; }
     function hello(force) {
       const g = ghost.me, h = g.name + '|' + g.cc;
       if (!force && h === lastHello) return;
-      lastHello = h;
+      lastHello = h; nameNote = '';
       say({ t: 'hi', pid, key, gid, name: g.name, cc: g.cc, voice: !!(S.voice && S.voice.on) });
     }
     setInterval(() => {
@@ -140,6 +140,8 @@
         case 'chat': chatLine(m); break;
         case 'sys': if (m.text) { sysLine(m.text); panelNote(m.text, false); } break;
         case 'err': sysLine(m.text || m.e, true); panelNote(m.text || m.e, true); break;
+        case 'name': nameNote = m.note || ''; if (nameNote) sysLine(nameNote, true); renderPanel(); break;
+        case 'banned': showBan(m); break;
         case 'crews': crews = m.list || []; renderPanel(); break;
         case 'rtc': if (S.voice) S.voice.signal(m.from, m.d); break;
         case 'talk': if (S.voice) S.voice.talk(m.from, m.ch, m.on); break;
@@ -205,6 +207,7 @@
     setInterval(() => { const now = performance.now();
       for (const d of linesEl.children) d.style.opacity = chatOpen || now - d._t < 10000 ? '1' : '0'; }, 500);
     function openChat(ch) {
+      if (banned) return;
       if (ch && CH[ch]) { chatCh = ch; showCh(); }
       chatOpen = true; box.classList.add('open');
       // the keys held now (W, A ...) would stay held while the player types: let them go
@@ -261,7 +264,13 @@
       const fa = document.activeElement;                       // never under the player's typing
       if (panel.contains(fa) && /^(INPUT|SELECT)$/.test(fa.tagName) && fa.type !== 'checkbox') return;
       const V = S.voice, c = me && me.crew, lead = c && c.leader === pid;
-      let h = '<h3>CREW</h3>';
+      let h = '<h3>NAME</h3>';
+      const gname = ghost.me.name;
+      if (me && me.claimed && me.claimed === gname) h += '<div class="row"><b>' + esc(gname) + '</b><span style="color:#7dffa0">✓ claimed: only you can use it</span><button data-op="unclaim">Let go</button></div>';
+      else if (nameNote) h += '<div class="note err">' + esc(nameNote) + '</div>';
+      else h += '<div class="row"><b>' + esc(gname) + '</b><button data-op="claim">Claim this name</button></div><div class="dim">Claimed, nobody else can use it' +
+                (me && me.claimed ? ' (you hold <b>' + esc(me.claimed) + '</b> now; claiming moves it)' : '') + '.</div>';
+      h += '<h3 class="sec">CREW</h3>';
       if (!ws || ws.readyState !== 1) h += '<div class="dim">Connecting to the crew server…</div>';
       else if (!c) {
         h += '<div class="row"><input id="sxTag" maxlength="10" placeholder="Crew tag (2-10)" style="width:120px">' +
@@ -305,7 +314,8 @@
     panel.addEventListener('click', e => {
       const b = e.target.closest('button'); if (!b) return;
       const op = b.dataset.op;
-      if (op === 'create') { const t = (panel.querySelector('#sxTag').value || '').trim(); crewOp('create', { tag: t, open: !panel.querySelector('#sxInv').checked }); }
+      if (op === 'claim' || op === 'unclaim') say({ t: 'claim', on: op === 'claim' });
+      else if (op === 'create') { const t = (panel.querySelector('#sxTag').value || '').trim(); crewOp('create', { tag: t, open: !panel.querySelector('#sxInv').checked }); }
       else if (op === 'join' || op === 'decline') crewOp(op, { tag: b.dataset.tag });
       else if (op === 'invite') { const p = panel.querySelector('#sxWho').value; if (p) crewOp('invite', { pid: p }); }
       else if (op === 'kick' || op === 'leader') crewOp(op, { pid: b.dataset.pid });
@@ -464,6 +474,20 @@
       const o = (S._testOthers && S._testOthers.get(r.gid)) || ghost.others.get(r.gid);
       if (!o || !Number.isFinite(o.x)) return null;
       return Math.hypot(o.x - mp[0], o.z - mp[1]);
+    }
+    // a ban: the number and reason, over everything; the chat stays shut
+    function showBan(m) {
+      banned = m;
+      const d = document.createElement('div');
+      d.style.cssText = 'position:fixed;inset:0;z-index:100;background:rgba(4,6,10,.94);display:flex;align-items:center;justify-content:center;color:#eee;font:15px/1.5 Verdana,sans-serif;text-align:center';
+      d.innerHTML = '<div style="max-width:520px;padding:28px;border:1px solid #c0392b;border-radius:12px;background:#140b0b">' +
+        '<div style="font:800 22px Verdana;letter-spacing:3px;color:#ff6b5b;margin-bottom:12px">BANNED</div>' +
+        '<div>This player is banned from playing online' + (m.until ? ' until <b>' + esc(new Date(m.until * 1000).toLocaleString()) + '</b>' : '') + '.</div>' +
+        (m.reason ? '<div style="margin-top:10px">Reason: <b>' + esc(m.reason) + '</b></div>' : '') +
+        '<div style="margin-top:14px;color:#aaa;font-size:13px">Ban number <b>#' + esc(m.n) + '</b>. Quote it if you ask the host about it.</div></div>';
+      document.body.appendChild(d);
+      closeChat(); if (S.voice && S.voice.on) S.voice.stop();
+      log('[SOCIAL] banned #' + m.n + (m.reason ? ': ' + m.reason : ''));
     }
     const CHN = { near: 'NEARBY', crew: 'CREW', room: 'EVERYONE' };
     function renderTalk() {
