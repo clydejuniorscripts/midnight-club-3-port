@@ -685,7 +685,17 @@
       await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' })));
     } catch (e) { log('[SOUND] worklet failed: ' + e); return; }
     const node = new AudioWorkletNode(ctx, 'mc3-out', { numberOfInputs: 0, outputChannelCount: [2] });
-    node.connect(ctx.destination);
+    // Online, the game is silent until the player is in free-roam (owner, 2026-11-11): while the
+    // Play Online card is up -- and, for an online launch (?PLAY_ONLINE=1), the loading card too --
+    // its intro, menu music and the Arcade screens behind the cards aren't heard.
+    const gain = ctx.createGain(); node.connect(gain); gain.connect(ctx.destination);
+    const onlineLaunch = new URLSearchParams(location.search).get('PLAY_ONLINE') === '1';
+    let muted = null;
+    setInterval(() => {
+      const joining = !!document.querySelector('#joining.on'), booting = onlineLaunch && !!document.querySelector('#boot.on');
+      const m = joining || booting;
+      if (m !== muted) { muted = m; gain.gain.setTargetAtTime(m ? 0 : 1, ctx.currentTime, m ? 0.02 : 0.25); log('[SOUND] ' + (m ? 'muted while joining online' : 'on')); }
+    }, 200);
     window.mc3audio = ctx;
     // Hand the ring over once the game has opened its output.
     for (let i = 0; i < 600; i++) {
@@ -1069,8 +1079,14 @@
         return m8.slice(b + rec + 4, b + rec + 4 + REC_LEN);
       } catch (_) { return null; }
     }
+    // Taken once per car and sent the same every time: the game changes bytes of its own record
+    // while driving (flags it clears once it has applied them), and every change looked like a new
+    // car to the others -- they built it again (~1.8 MB each), saw the old and new one overlap, and
+    // once the heap was full had no cars left at all (owner, 2026-11-11: doubled, then vanished).
+    let recSnap = null, recFor = '';
     function sendRecord() {
-      const r = myRecord(); if (!r) return;
+      if (!recSnap || recFor !== myCar) { const r0 = myRecord(); if (!r0) return; recSnap = r0; recFor = myCar; }
+      const r = recSnap;
       const out = new Uint8Array(8 + REC_LEN), dv = new DataView(out.buffer);
       dv.setUint32(0, REC_MAGIC, true); dv.setUint32(4, myId, true); out.set(r, 8);
       try { mc3net.send(out); } catch (_) {}

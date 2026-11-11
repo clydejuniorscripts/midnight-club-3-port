@@ -1298,7 +1298,7 @@ static void pc_frame(void)
 #define RC_ROOM_LOADED (1024 * 1024)       /* heap free needed to build a model already loaded */
 #define RC_ROOM_NEW    (4608 * 1024)       /* ... and one still on the disc (6.9 MB free in San Diego: two) */
 static int32_t  s_rc_room;
-static struct { uint32_t veh, car; int slot; char name[16]; uint32_t look; } s_rc[RC_POOL];   /* look: their record's hash */
+static struct { uint32_t veh, car; int slot; char name[16]; uint32_t look, owner; } s_rc[RC_POOL];   /* look: their record's hash; owner: whose it was */
 static char     s_rc_bad[16][16];
 static int      s_rc_badn;
 static float    s_rc_next;
@@ -1422,7 +1422,10 @@ static void rc_frame(uint32_t mgr, float now)
             if (i < (int)n) { memcpy(nm, s_ghosts.gname[i], 16); nm[15] = 0; if (rc_name_ok(nm)) { name = nm; gi = i; look = rc_look(i); } }
         }
         for (r = 0; r < RC_POOL; r++) if (s_rc[r].slot == k) break;
-        if (r < RC_POOL && (!name || strcmp(s_rc[r].name, name) || s_rc[r].look != look || !rc_valid(r))) {   /* not this slot's any more */
+        /* A changed record no longer replaces a car (owner, 2026-11-11: every player doubled, then gone --
+         * the game changes bytes of its own record while driving, each change was a new ~1.8 MB build,
+         * the old and new overlapped, and the full heap left the city no traffic cars to lend) */
+        if (r < RC_POOL && (!name || strcmp(s_rc[r].name, name) || !rc_valid(r))) {   /* not this slot's any more */
             if (rc_valid(r)) rc_show(s_rc[r].car, 0u); else s_rc[r].veh = s_rc[r].car = 0;
             s_rc[r].slot = -1; r = RC_POOL;
         }
@@ -1430,8 +1433,9 @@ static void rc_frame(uint32_t mgr, float now)
         if (!name) continue;
         if (r == RC_POOL) {                                  /* one of this model kept from before */
             for (r = 0; r < RC_POOL; r++)
-                if (s_rc[r].slot < 0 && s_rc[r].veh && !strcmp(s_rc[r].name, name) && s_rc[r].look == look && rc_valid(r)) break;
-            if (r < RC_POOL) { s_rc[r].slot = k; rc_show(s_rc[r].car, 1u); }
+                if (s_rc[r].slot < 0 && s_rc[r].veh && !strcmp(s_rc[r].name, name) &&
+                    (s_rc[r].look == look || s_rc[r].owner == c->id) && rc_valid(r)) break;   /* the same look, or their own from before */
+            if (r < RC_POOL) { s_rc[r].slot = k; s_rc[r].owner = c->id; rc_show(s_rc[r].car, 1u); }
         }
         if (r == RC_POOL && look && now >= s_rc_next) {     /* or a new one -- once their record has come (a
                                                               * build before it would need a second, of ~1.8 MB) */
@@ -1454,7 +1458,7 @@ static void rc_frame(uint32_t mgr, float now)
                                 s_rcb_veh, s_rcb_car, s_rc_room / 1024, hp ? (int)(MEM32(hp + 0xCu) - MEM32(hp + 0x10u)) / 1024 : -1); }
                     if (res == 1u) {
                         s_rc[r].veh = s_rcb_veh; s_rc[r].car = s_rcb_car; s_rc[r].slot = k;
-                        memcpy(s_rc[r].name, name, 16); s_rc[r].look = look;
+                        memcpy(s_rc[r].name, name, 16); s_rc[r].look = look; s_rc[r].owner = c->id;
                         s_ghosts.rc_built++;
                         if (!rc_valid(r)) {
                             fprintf(stderr, "[REALCAR] built car doesn't look right: vt %08X %08X\n", MEM32(s_rcb_car), MEM32(s_rcb_car + 8u));

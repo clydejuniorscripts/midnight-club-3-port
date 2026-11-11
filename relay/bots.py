@@ -113,7 +113,8 @@ async def bot(session, relay, room, k):
                 while not stopping and not ws.closed:
                     if RECORDS and time.monotonic() - rec_at > 5.0:
                         rec_at = time.monotonic()
-                        await ws.send_bytes(record_frame(bot_id, RECORDS[k % len(RECORDS)]))
+                        rec_n = getattr(bot, 'jitter', 0) and int(time.monotonic() // 5)
+                        await ws.send_bytes(record_frame(bot_id, RECORDS[(k + (rec_n or 0)) % len(RECORDS)]))
                     now = time.monotonic(); dt = now - last; last = now
                     s += speed * dt
                     x, z, vx, vz = route_at(route, s + (0.5 if speed == 0 else 0))   # parked: a direction to face
@@ -135,12 +136,14 @@ async def main():
     ap.add_argument("--near", action="store_true", help="every bot on the streets by the spawn")
     ap.add_argument("--still", type=int, default=0, help="the first N bots stand still (wheels, tag tests)")
     ap.add_argument("--park", default="", help="X,Z where the still bots stand (side by side)")
+    ap.add_argument("--jitter", action="store_true", help="each send of the car record alternates between records (tests a changing record)")
     ap.add_argument("--cars", default=None, help="comma-separated car names the bots drive ('' = none sent)")
     a = ap.parse_args()
     global STILL, PARK, CARS
     STILL = max(0, a.still)
     if a.park: PARK = tuple(float(v) for v in a.park.split(","))
     if a.cars is not None: CARS = [c for c in a.cars.split(",") if c]
+    bot.jitter = 1 if a.jitter else 0
     cf = pathlib.Path(__file__).with_name("city_routes.json")
     if not a.near and cf.exists():
         CITY.extend([tuple(p) for p in r] for r in json.loads(cf.read_text())["routes"])
