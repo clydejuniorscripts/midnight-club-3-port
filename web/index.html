@@ -60,6 +60,8 @@
   #joining { position:absolute; inset:0; z-index:26; display:none; align-items:center; justify-content:center;
              background:#000; transition:opacity .6s; }
   #joining.on { display:flex; }
+  #joining.under { z-index:24; }            /* ?PLAY_ONLINE=1: waiting under the loading card */
+  #stage:has(#boot:not(.on)) #joining.under { display:none; }   /* never over the disc picker */
   #joining.gone { opacity:0; }
   #joining .card { width:min(460px, calc(100vw - 48px)); }
   #joining .title { text-align:center; font:800 24px/1.1 system-ui,sans-serif; letter-spacing:.14em; margin-bottom:26px; }
@@ -1290,7 +1292,6 @@
   //   "Networking"        -> "Play Online"   (the movie's text object and any live record;
   //                                           the submenu's header takes the new name too)
   //   "Sign-In Failed"    -> blank           (the Xbox Live status line: there is no Xbox Live)
-  //   "Race Editor"       -> blank, and the cursor never rests on that row (hidden mode)
   //   "Xbox Live" / "Xbox System Link"  -> "Starting..." / blank: what the Networking
   //                          submenu would offer. A freshly written record with that text
   //                          means the player just chose Play Online, so instead of leaving
@@ -1313,14 +1314,17 @@
       { f: enc('Xbox Live'), t: enc('Starting...'), rec: enc('Loading...'), ev: 'enter' },
       { f: enc('Starting...'), rec: enc('Loading...'), ev: 'enter', recordOnly: true },
     ];
-    const RACE_EDITOR = enc('Race Editor'), REC = 0x82;   // records are 65 chars apart; Race Editor follows Networking
     const LABELS0 = 0x83000000, LABELS1 = 0x83800000;     // where live label records have been, every run so far (0x8317xxxx)
     const first = new Uint8Array(65536); let maxLen = 0;
     for (const r of RULES) { first[r.f[0]] = 1; maxLen = Math.max(maxLen, r.f.length, (r.t || []).length, (r.rec || []).length); }
     // autoBoot: the page is pressing through the boot screens (below), ?FASTBOOT=0 turns it off
     const FASTBOOT = new URLSearchParams(location.search).get('FASTBOOT') !== '0';
-    const st = { hits: 0, entered: 0, lo: 0, hi: 0, busy: false, last: '', mainVA: 0, mainBuilt: 0, cursorVA: 0, skipped: 0,
-                 autoBoot: FASTBOOT, pressing: false, bootPresses: 0, claimed: 0 };
+    // ?PLAY_ONLINE=1 (the site's Play Online button): one step from the site into shared
+    // free-roam -- boot behind the cards and go from the main menu straight to Arcade > Cruise
+    // (see playOnlineBoot below). Without it the game opens to the main menu.
+    const PLAY_ONLINE = new URLSearchParams(location.search).get('PLAY_ONLINE') === '1';
+    const st = { hits: 0, entered: 0, lo: 0, hi: 0, busy: false, last: '', mainVA: 0, mainBuilt: 0, cursorVA: 0,
+                 autoBoot: FASTBOOT || PLAY_ONLINE, playOnline: PLAY_ONLINE, pressing: false, bootPresses: 0, claimed: 0 };
     function scan(lo, hi) {
       let base; try { base = Module._web_mem_base() >>> 0; } catch (_) { return false; }
       const u16 = new Uint16Array(wasmMemory.buffer, base + lo, (hi - lo) >>> 1);
@@ -1348,11 +1352,6 @@
             if (r.ev === 'main') {                       // the main menu was just built
               st.mainVA = va; st.mainBuilt++; st.mainActive = true;
               if (!st.busy) st.online = false;           // back at the menu: not online any more
-              // Race Editor is hidden: its label (the next record) goes blank, and the
-              // cursor is moved past the empty row (skipRow below)
-              const q = i + (REC >> 1); let k2 = 0;
-              while (k2 < RACE_EDITOR.length && u16[q + k2] === RACE_EDITOR[k2]) k2++;
-              if (k2 === RACE_EDITOR.length && u16[q + k2] === 0) { u16[q] = 32; u16[q + 1] = 0; }
             }
           }
           break;
@@ -1398,12 +1397,14 @@
     // alone is not enough: it is 0 on the city's loading screen too.
     const jEl = document.getElementById('joining'), jPhase = document.getElementById('joinphase'),
           jNote = document.getElementById('joinnote'), jFill = jEl.querySelector('.bar i');
-    const join = { on: false, t0: 0, t0Load: 0, iv: 0 };
+    const join = { on: false, t0: 0, t0Load: 0, iv: 0, boot: false };
     function joinSay(phase, note, pct) { jPhase.textContent = phase; if (note != null) jNote.textContent = note; if (pct != null) jFill.style.width = pct + '%'; }
-    function joinShow() {
+    // boot: shown at page start for ?PLAY_ONLINE=1, underneath the loading card (#boot), so
+    // when that card fades at the main menu this one is already in place over the menus.
+    function joinShow(boot) {
       if (join.on) return;
-      join.on = true; join.t0 = performance.now(); join.t0Load = 0;
-      jEl.classList.remove('gone', 'fail'); jEl.classList.add('on');
+      join.on = true; join.t0 = performance.now(); join.t0Load = 0; join.boot = !!boot;
+      jEl.classList.remove('gone', 'fail'); jEl.classList.add('on'); jEl.classList.toggle('under', !!boot);
       joinSay('Joining online…', 'Getting you into free-roam with everyone online.', 6);
       clearInterval(join.iv); join.iv = setInterval(joinTick, 250);
     }
@@ -1420,6 +1421,7 @@
     }
     function joinTick() {
       const now = performance.now(), m = mc3h.mode();
+      if (join.boot) { if (now - join.t0 > 300000) joinHide('no main menu in 5 minutes'); return; }   // still booting
       let live = false; try { live = !!(window.mc3ghost && mc3ghost.engine && mc3ghost.engine.live); } catch (_) {}
       if (live && m === 0) { joinHide('driving'); return; }
       if (m === 0 && !st.busy) {
@@ -1449,8 +1451,8 @@
       log('[PLAY] Play Online chosen: starting shared free-roam (San Diego)');
       try {
         if (!mc3net.room) mc3net.join(new URLSearchParams(location.search).get('ROOM') || 'mc3');
-        let c = -1;
-        for (let i = 0; i < 16 && (c = cursor()) !== 1; i++) {
+        let c = -1;                // (the cursor is found within ~1.2 s of the menu; a press made
+        for (let i = 0; i < 30 && (c = cursor()) !== 1; i++) {        // during its fly-in is just made again)
           if (c < 0) await sl(300); else { await (c > 1 ? mc3h.up() : mc3h.down()); await sl(250); }
         }
         if (c !== 1) throw new Error('could not reach Arcade in the menu (cursor ' + c + ')');
@@ -1501,8 +1503,19 @@
       }
       if (st.mainBuilt > 0) log('[BOOT] main menu after ' + Math.round((performance.now() - (tFront || t0)) / 100) / 10 + ' s in the front end (' + st.bootPresses + ' presses of Start)');
       st.autoBoot = false;
+      if (st.playOnline) playOnlineBoot();
     }
-    if (FASTBOOT) bootDrive();
+    // ?PLAY_ONLINE=1: from the main menu straight on to Arcade > Cruise, the same drive as the
+    // in-game Play Online (goOnline: Arcade is row 1, so the Xbox Live screen never shows),
+    // with st.online set (the engine empties the streets) and the relay room joined.
+    function playOnlineBoot() {
+      st.playOnline = false;
+      join.boot = false; join.t0 = performance.now(); jEl.classList.remove('under');
+      if (st.mainBuilt > 0) { log('[PLAY] ?PLAY_ONLINE=1: going straight to free-roam'); goOnline(); }
+      else joinFail('The game did not reach its menu');
+    }
+    if (st.autoBoot) bootDrive();
+    if (PLAY_ONLINE) joinShow(true);
 
     async function startOnline() {
       if (st.busy) return; st.busy = true; st.entered++; st.online = true;
@@ -1529,17 +1542,8 @@
       } catch (e) { st.last = String(e && e.message || e); log('[PLAY] ' + st.last); joinFail('The game menu did not respond'); }
       finally { st.busy = false; }
     }
-    let tick = 0, lastRow = 0, skipping = false;
+    let tick = 0;
     function scanNow() { return st.lo ? scan(Math.max(VA0, (st.lo - 0x80000) & ~1), Math.min(VA1, st.hi + 0x80000)) : scan(VA0, VA1); }
-    // The hidden Race Editor row (3): never let the cursor rest on it. Coming down from
-    // Play Online it goes on to Options, coming up from Options back to Play Online.
-    async function skipRow() {
-      if (skipping || st.busy || !st.mainVA) return;
-      const c = cursor(); if (c < 0) return;
-      if (c !== 3) { lastRow = c; return; }
-      skipping = true;
-      try { if (lastRow === 4) await mc3h.up(); else await mc3h.down(); st.skipped++; await sl(200); } finally { skipping = false; }
-    }
     // The owner's tag, bottom centre, while the game's main menu is on screen (the menu's
     // own text slots are all placed by the Flash movie, none of them there).
     const tag = document.createElement('div');
@@ -1554,7 +1558,6 @@
       const show = m === 3 && st.mainActive && !st.busy;
       if ((tag.style.display !== 'none') !== show) tag.style.display = show ? 'block' : 'none';
       if (m !== 3 || typeof wasmMemory === 'undefined') return;
-      skipRow();
       if (st.busy || ++tick % 2) return;                      // text: every 250 ms
       // everything every 1.5 s; in between, just the neighbourhood of what was found before.
       // Before any menu has been found (the whole legal screen / title / profile stretch), the
@@ -1566,6 +1569,22 @@
       if (entered) startOnline();
     }, 125);
     return { st, scan, startOnline, goOnline, claim, cursor, left, join, joinShow, joinHide };
+  })();
+
+  // ── Who the player is, from the site: ?NAME=, ?FLAG= (ISO 3166 two letters), ?CREW= ──
+  // Picked on dubedition.xyz before Play Online. When present they win over what this browser
+  // had: mc3ghost stores them (localStorage mc3.name / mc3.flag / mc3.crew) and cleans them
+  // (name and crew: up to 10 of A-Z a-z 0-9 _ space; an empty or bad FLAG/CREW clears it).
+  (function () {
+    const q = new URLSearchParams(location.search), g = window.mc3ghost;
+    if (!g) return;
+    try {
+      const name = q.get('NAME'), flag = q.get('FLAG'), crew = q.get('CREW');
+      if (name != null && name.trim()) g.setName(name.trim());
+      if (flag != null) g.setFlag(flag);
+      if (crew != null) g.setCrew(crew);
+      if (name != null || flag != null || crew != null) log('[PLAY] from the site: ' + JSON.stringify(g.me));
+    } catch (e) { log('[PLAY] NAME/FLAG/CREW: ' + (e && e.message || e)); }
   })();
 
   // ── Saves: download, import, automatic backups ────────────────────────────
