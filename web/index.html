@@ -234,6 +234,16 @@
   addEventListener('keydown', e => { if (e.code === 'F9') { e.preventDefault(); const n = window.mc3report('F9');
     const s = document.getElementById('status'); if (s) s.textContent = 'problem report sent (' + n + ' lines)'; } }, true);
   addEventListener('pagehide', () => bootRepFlush(true));
+  // The top of the guest's contiguous window: 0x84000000 (64 MB) or 0x88000000 (128 MB, tools_ram128.sh),
+  // whichever the memory there is reaches -- memory views past the end of the buffer would throw.
+  let gTop = 0;
+  window.mc3GuestTop = () => {
+    if (gTop) return gTop;
+    try { for (const l of window.mc3log || []) { const m = /Contiguous window: (\d+) MB/.exec(l); if (m) { gTop = (0x80000000 + (+m[1]) * 1048576) >>> 0; break; } } } catch (_) {}
+    let top = gTop || 0x84000000;
+    try { top = Math.min(top, wasmMemory.buffer.byteLength - (Module._web_mem_base() >>> 0)); } catch (_) {}
+    return top >>> 0;
+  };
   // WebGL errors into the boot report (the engine builds with GL_TRACK_ERRORS=0, so nothing reads
   // them): Firefox players saw the city stay black after the loading screen while the game drew
   // it -- this names the failing call's error. The first 12, with the game mode at the time.
@@ -1056,7 +1066,7 @@
     // Find the local player car by behaviour: among consistent ground-level movers,
     // the player is the one that STOPS on brake but MOVES on gas (traffic ignores brake).
     async function findPlayerCar() {
-      const VA0 = 0x80000000, VA1 = 0x84000000, b = base(), s = (b + VA0) >>> 2, n = (VA1 - VA0) >>> 2;
+      const VA0 = 0x80000000, VA1 = mc3GuestTop(), b = base(), s = (b + VA0) >>> 2, n = (VA1 - VA0) >>> 2;
       const plaus = v => Number.isFinite(v) && Math.abs(v) > 1 && Math.abs(v) < 2e5;
       const chg = (a, c) => { const d = Math.abs(c - a); return d > 3 && d < 4000 && plaus(a) && plaus(c); };
       const readAt = i => { const f = f32(); return [f[s + i], f[s + i + 1], f[s + i + 2]]; };
@@ -1087,9 +1097,9 @@
     function myRecord() {
       try {
         const b = Module._web_mem_base() >>> 0, u = new Uint32Array(wasmMemory.buffer), m8 = new Uint8Array(wasmMemory.buffer);
-        const rd = va => u[(b + va) >>> 2] >>> 0, setup = rd(0x507B20); if (setup < 0x80000000 || setup >= 0x84000000) return null;
+        const rd = va => u[(b + va) >>> 2] >>> 0, setup = rd(0x507B20); if (setup < 0x80000000 || setup >= 0x88000000) return null;
         let slot = rd(setup + 0x3D4); if (slot > 7) slot = 0;
-        const rec = rd(setup + 0x11C + slot * 0x2C); if (rec < 0x80000000 || rec >= 0x84000000 || rd(rec) !== 0x412170) return null;
+        const rec = rd(setup + 0x11C + slot * 0x2C); if (rec < 0x80000000 || rec >= 0x88000000 || rd(rec) !== 0x412170) return null;
         return m8.slice(b + rec + 4, b + rec + 4 + REC_LEN);
       } catch (_) { return null; }
     }
@@ -1450,7 +1460,7 @@
       const now = performance.now(); if (now - camSought < 2500) return;
       camSought = now;
       let b; try { b = Module._web_mem_base() >>> 0; } catch (_) { return; }
-      const f = new Float32Array(wasmMemory.buffer), lo = (b + 0x80000000) >>> 2, hi = (b + 0x84000000) >>> 2;
+      const f = new Float32Array(wasmMemory.buffer), lo = (b + 0x80000000) >>> 2, hi = (b + mc3GuestTop()) >>> 2;
       const px = selfPos[0], pz = selfPos[2];
       let rl = Math.hypot(selfFwd[0], selfFwd[1]) || 1; const bx = selfFwd[0] / rl, bz = selfFwd[1] / rl;
       for (let i = lo + 9; i < hi - 3; i++) {
@@ -1808,7 +1818,7 @@
   // engine itself draws the new words. In place means "to" cannot be longer than "from"
   // (shorter is fine); a longer one is skipped and reported in the log.
   window.mc3text = (function () {
-    const VA0 = 0x80000000, VA1 = 0x84000000;      // the title's heap, where its string tables live
+    const VA0 = 0x80000000, VA1 = 0x88000000;      // the title's heap, where its string tables live (views clamped: mc3GuestTop)
     const rules = []; let tries = 24, lastMode = -1;
     const enc = s => Array.from(String(s), c => c.charCodeAt(0));
     function add(from, to) {
@@ -1820,7 +1830,7 @@
     function apply() {
       const pend = rules.filter(r => !r.done); if (!pend.length) return 0;
       let base; try { base = Module._web_mem_base() >>> 0; } catch (_) { return 0; }
-      const u16 = new Uint16Array(wasmMemory.buffer, base + VA0, (VA1 - VA0) >>> 1);
+      const u16 = new Uint16Array(wasmMemory.buffer, base + VA0, (Math.min(VA1, mc3GuestTop()) - VA0) >>> 1);
       const first = new Uint8Array(65536); let maxLen = 0;
       for (const r of pend) { first[r.f[0]] = 1; maxLen = Math.max(maxLen, r.f.length); }
       let n = 0;
@@ -1870,7 +1880,7 @@
   // A longer replacement is written only where the bytes after the original are padding
   // (zeros in a record, the allocator's 0xCD fill in a text object); otherwise it is skipped.
   window.mc3menu = (function () {
-    const VA0 = 0x80000000, VA1 = 0x84000000;
+    const VA0 = 0x80000000, VA1 = 0x88000000;     // views clamped to the memory there is (mc3GuestTop)
     const enc = s => Array.from(s, c => c.charCodeAt(0));
     // t: what a text object gets; rec: what a live record gets (default t). A record is
     // rewritten to something the game itself never writes, so the next time the game fills
@@ -1896,6 +1906,7 @@
                  autoBoot: FASTBOOT || PLAY_ONLINE, playOnline: PLAY_ONLINE, pressing: false, bootPresses: 0, claimed: 0 };
     function scan(lo, hi) {
       let base; try { base = Module._web_mem_base() >>> 0; } catch (_) { return false; }
+      hi = Math.min(hi, mc3GuestTop()); if (hi <= lo) return false;
       const u16 = new Uint16Array(wasmMemory.buffer, base + lo, (hi - lo) >>> 1);
       let entered = false;
       for (let i = 0, e = u16.length - maxLen - 10; i < e; i++) {
@@ -1946,7 +1957,7 @@
     // 200-240 ms for 8 MB (and ~0.9 s in Brave) against 9 ms for the same 8 MB through a view
     // that starts there; it made one Play Online wait 71 s on the Arcade screen.
     const view16 = (lo, hi) => new Uint16Array(wasmMemory.buffer, (Module._web_mem_base() >>> 0) + lo, (hi - lo) >>> 1);
-    const view32 = (lo, hi) => new Uint32Array(wasmMemory.buffer, (Module._web_mem_base() >>> 0) + lo, (hi - lo) >>> 2);
+    const view32 = (lo, hi) => { hi = Math.min(hi, mc3GuestTop()); return new Uint32Array(wasmMemory.buffer, (Module._web_mem_base() >>> 0) + lo, Math.max(0, hi - lo) >>> 2); };
     function isName(m, va, name) {
       if (!((va >= VA0 && va < VA1) || (va >= 0x10000 && va < 0x560000))) return false;   // heap, or the game's own image
       const p = m.base + va; for (let k = 0; k < name.length; k++) if (m.u8[p + k] !== name.charCodeAt(k)) return false;
@@ -2074,7 +2085,7 @@
       try { const m = mem();
             for (const g of [0x507B24, 0x507B20]) {                 // the race data and the Arcade setup it is copied from
               const md = m.u32[(m.base + g) >>> 2] >>> 0;
-              if (md < 0x80000000 || md >= 0x84000000) continue;
+              if (md < 0x80000000 || md >= 0x88000000) continue;
               m.u32[(m.base + md + 8) >>> 2] = st.sky.weather;
               if (st.sky.todOn) m.u32[(m.base + md + 4) >>> 2] = st.sky.tod;
             } } catch (_) {}
@@ -2106,7 +2117,7 @@
     // only a name that looks like one (vp_..., up to 16 chars) replaces the menu's name.
     function internalCar() {
       let m; try { m = mem(); } catch (_) { return ''; }
-      const rd = va => (va >>> 0) >= 0x10000 && (va >>> 0) < 0x84000000 ? m.u32[(m.base + (va >>> 0)) >>> 2] >>> 0 : 0;
+      const rd = va => (va >>> 0) >= 0x10000 && (va >>> 0) < 0x88000000 ? m.u32[(m.base + (va >>> 0)) >>> 2] >>> 0 : 0;
       // first choice: the name of the model the car is drawn with (engine table v8 +5184 self_car)
       try {
         const p = Module._web_ghost_table && Module._web_ghost_table();

@@ -157,7 +157,8 @@ static struct mc3_ghost_table {
 
 EMSCRIPTEN_KEEPALIVE void *web_ghost_table(void) { return &s_ghosts; }
 /* the loading-screen loop starts (1) / ends (0); called from sub_0001B500's wrapper */
-void mc3_ghost_ls(int on) { s_ghosts.ls_active = on ? 1u : 0u; if (on) s_ghosts.ls_runs++; }
+static void rc_drop_all(void);   /* real cars out of the level before it is torn down (below) */
+void mc3_ghost_ls(int on) { s_ghosts.ls_active = on ? 1u : 0u; if (on) { s_ghosts.ls_runs++; rc_drop_all(); } }
 static void quiet_targets(void);   /* online: empty streets (below) */
 
 static uint32_t ghost_f2u(float f) { union { float f; uint32_t u; } v; v.f = f; return v.u; }
@@ -1493,6 +1494,41 @@ static void rc_frame(uint32_t mgr, float now)
             s_rc[r].slot = -1;
         }
     s_ghosts.rc_shown = shown;
+}
+
+/* A load starts (the loading-screen loop: garage, restart, a race): every real car is taken out of
+ * its model's draw list, and the pool and the stage-1 car forgotten, before the level is torn down.
+ * Left linked, the teardown walked into them and the game went on with wild pointers (garage trip
+ * with 4 real cars on a 128 MB guest, 2026-11-11: "[ICALL] target ... is not code", then frozen). */
+static void rc_drop_all(void)
+{
+    int r, k, n = 0;
+    for (r = 0; r < RC_POOL; r++) {
+        if (s_rc[r].veh && rc_valid(r)) { rc_show(s_rc[r].car, 0u); n++; }
+        s_rc[r].veh = s_rc[r].car = 0; s_rc[r].slot = -1; s_rc[r].look = s_rc[r].owner = 0;
+    }
+    for (k = 0; k < MC3_CARS; k++) s_ghosts.rc_slot[k] = 0;
+    if (s_ghosts.pc_state == 1u && ghost_va_ok(s_ghosts.pc_car)) { rc_show(s_ghosts.pc_car, 0u); n++; }
+    s_ghosts.pc_state = 0; s_ghosts.pc_car = s_ghosts.pc_veh = 0;
+    s_rc_key[0] = s_rc_key[1] = s_rc_key[2] = 0;
+    if (n) fprintf(stderr, "[REALCAR] a load starts: %d real car(s) taken out of the level\n", n);
+}
+
+/* ── The game's main heap: 47 MB on a 64 MB Xbox, more with a 128 MB window (tools_ram128.sh) ──────
+ * MC3 sizes its main heap with a constant: sub_00012450 calls sub_00241AD0(x, 47, 0, 0, 0), which
+ * (sub_00331E90, size << 20) takes that many MB of physical memory (sub_003320E0 -> sub_00018F06) and
+ * makes it the heap [0x4F3918]. Real cars (~1.8 MB each) and a garage trip with them ran it out
+ * (2026-11-11). With a 128 MB contiguous window the heap gets 61 MB more -- 108 MB, the same few MB
+ * left over for textures and frame buffers as before. */
+extern void sub_00241AD0_gen(void);
+extern unsigned xbox_contig_window_mb(void);
+void sub_00241AD0(void)
+{
+    if (MEM32(g_esp + 8u) == 47u && xbox_contig_window_mb() >= 128u) {
+        MEM32(g_esp + 8u) = 108u;
+        fprintf(stderr, "[HEAP] main heap 108 MB (contiguous window %u MB)\n", xbox_contig_window_mb());
+    }
+    sub_00241AD0_gen();
 }
 
 /* ── USB: a transfer cleanup that could never end (the free-roam freeze, 2026-11-11) ──────
