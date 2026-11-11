@@ -19,7 +19,7 @@ Limits: 8 players/room (matches MC3 System Link), 64 KB/frame, per-socket rate
 cap. Anti-abuse is coarse on purpose — the relay can't see the game, so this is
 casual-grade (PORT_PLAN.md s4). Run:  python relay.py [--port 8099] [--host 0.0.0.0]
 """
-import argparse, time, json
+import argparse, asyncio, time, json
 from collections import defaultdict
 from aiohttp import web, WSMsgType
 
@@ -28,6 +28,7 @@ MAX_FRAME = 64 * 1024      # bytes per message
 RATE_BYTES = 1_000_000     # per-socket bytes/sec ceiling (>> the ~24 KB/s expected)
 RATE_MSGS = 400            # per-socket messages/sec ceiling
 IDLE_SECS = 90             # drop a socket that sends nothing for this long
+OUT_QUEUE = 48             # frames waiting for one slow player; beyond that the oldest go
 ALLOWED_ORIGINS = set()    # empty = allow any (dev); --origins to restrict (prod)
 
 rooms = defaultdict(dict)  # room_id -> { ws: member }
@@ -35,8 +36,13 @@ _players_cache = {"t": 0.0, "body": None}
 
 
 class Member:
-    __slots__ = ("name", "kind", "joined", "win_t", "win_bytes", "win_msgs", "last")
+    # out: this player's own queue of frames to send, drained by its own writer task, so a
+    # slow player (a poor connection, a busy tab) only ever delays itself. Forwarding used to
+    # await each peer in turn: one slow reader held up every sender in the room (measured
+    # 2026-11-11: a page's 15 frames/s arrived at 1/s, with 3 s stalls for everyone).
+    __slots__ = ("name", "kind", "joined", "win_t", "win_bytes", "win_msgs", "last", "out", "dropped")
     def __init__(self, name, kind):
+        self.out = asyncio.Queue(); self.dropped = 0
         now = time.monotonic()
         self.name = name; self.kind = kind; self.joined = now
         self.win_t = now; self.win_bytes = 0; self.win_msgs = 0; self.last = now
@@ -64,6 +70,17 @@ async def ws_relay(request, kind):
     await ws.prepare(request)
     me = Member(name, kind)
     room[ws] = me
+
+    async def writer():                  # this player's frames go out here, one at a time
+        while True:
+            data = await me.out.get()
+            if data is None or ws.closed:
+                return
+            try:
+                await ws.send_bytes(data)
+            except Exception:
+                return
+    wtask = asyncio.ensure_future(writer())
     try:
         async for msg in ws:
             if msg.type == WSMsgType.BINARY:
@@ -72,18 +89,21 @@ async def ws_relay(request, kind):
                     continue
                 if not me.allow(len(data)):
                     continue  # over the rate cap: drop this frame
-                for peer, _m in list(room.items()):
+                for peer, m in list(room.items()):
                     if peer is ws or peer.closed:
                         continue
-                    try:
-                        await peer.send_bytes(data)
-                    except Exception:
-                        pass
+                    q = m.out
+                    while q.qsize() >= OUT_QUEUE:   # that player is behind: its oldest frames go
+                        try: q.get_nowait(); m.dropped += 1
+                        except asyncio.QueueEmpty: break
+                    q.put_nowait(data)
             elif msg.type == WSMsgType.TEXT and msg.data == "ping":
                 await ws.send_str("pong")
             elif msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
                 break
     finally:
+        me.out.put_nowait(None)
+        wtask.cancel()
         room.pop(ws, None)
         if not room:
             rooms.pop(room_id, None)
