@@ -1221,6 +1221,17 @@ async def admin(request):
         rows = db.q("SELECT * FROM players WHERE lower(name) LIKE ? OR pid LIKE ? OR pid IN "
                     "(SELECT pid FROM names WHERE namekey LIKE ?) ORDER BY seen DESC LIMIT 30", "%" + q + "%", q + "%", "%" + q + "%")
         return web.json_response([_player_row(r) for r in rows])
+    if act == "who":                              # diagnosis: each social client's ghost id and position
+        now = time.monotonic()
+        out = []
+        for c in clients.values():
+            p = pos.get((c.room, c.gid))
+            out.append({"name": c.name, "pid": (c.pid or "")[:8], "room": c.room, "gid": c.gid, "hear": c.hear, "voice": c.voice,
+                        "pos_age": round(now - p[2], 1) if p else None})
+        frames = {}
+        for (room, g), p in pos.items():
+            if now - p[2] < 10: frames.setdefault(room, []).append(g)
+        return web.json_response({"clients": out, "ghosts_sending": frames})
     if act == "reports":
         rows = db.q("SELECT * FROM reports ORDER BY id DESC LIMIT 200")
         if a.get("html") or "text/html" in request.headers.get("Accept", ""):
