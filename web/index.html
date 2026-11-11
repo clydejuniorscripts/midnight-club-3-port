@@ -189,6 +189,26 @@
     function show() { if (!st.done) el.classList.add('on'); }
     function hide() { el.classList.remove('on'); }
     function fail(msg) { st.failed = msg; el.classList.remove('slim'); el.classList.add('on', 'fail'); phaseEl.textContent = 'The game could not start'; noteEl.textContent = msg; }
+    // The page could not press its way to the main menu (mc3menu's bootDrive gave up): the card
+    // stays, says so, and offers to show the game so the player can go on with the keys.
+    function stall(msg, onContinue) {
+      if (st.done || (st.failed && !String(st.failed).startsWith('stalled'))) return;   // a real failure keeps its message
+      st.failed = 'stalled: ' + msg; el.classList.remove('slim'); el.classList.add('on', 'fail');
+      phaseEl.textContent = 'The main menu did not open'; noteEl.textContent = msg;
+      let b = document.getElementById('bootgo');
+      if (!b) {
+        b = document.createElement('button'); b.id = 'bootgo'; b.type = 'button'; b.textContent = 'Continue to main menu';
+        b.style.cssText = 'display:block;margin:16px auto 0;padding:10px 18px;font:700 14px system-ui,sans-serif;color:#111;' +
+          'background:var(--amber);border:0;border-radius:8px;cursor:pointer';
+        el.querySelector('#bootcard').appendChild(b);
+      }
+      const go = () => { removeEventListener('keydown', key, true); st.failed = null; finish('continued'); if (onContinue) onContinue(); };
+      // Enter / Space / Start-key press it (the page otherwise hands those keys to the game)
+      const key = e => { if (e.code === 'Enter' || e.code === 'Space' || e.code === 'NumpadEnter') { e.preventDefault(); e.stopImmediatePropagation(); go(); } };
+      addEventListener('keydown', key, true);
+      b.onclick = go;
+      b.focus();
+    }
     function engine(got, total) { st.eng = got; st.engTotal = total || st.engTotal; }
     function pre(got, total) { st.pre = got; st.preTotal = total; }   // the parallel pre-download (below)
     function finish(why) {
@@ -250,6 +270,8 @@
         note = preDone ? 'Download complete — the game is starting up.'
                        : mb + 'The first visit takes the longest; after that it starts much faster.';
         if (preDone && st.front) { label = 'Opening the main menu…'; note = 'Download complete — skipping the intro and loading your profile.'; }
+        if (st.front && now - mc3frame.at < 4000 && mc3frame.ms > 600)
+          note = 'The game is running very slowly (' + (Math.round(1000 / mc3frame.ms * 10) / 10) + ' frames a second) — keep this tab in front: browsers slow down a covered or minimized window.';
       }
       p = Math.min(99, Math.max(st.pct, p));
       if (p > st.pct + 0.05) st.lastMove = now;
@@ -260,7 +282,7 @@
       phaseEl.textContent = label; noteEl.textContent = note;
     }
     setInterval(tick, 250);
-    return { st, show, hide, fail, engine, pre, setPhase, finish };
+    return { st, show, hide, fail, stall, engine, pre, setPhase, finish };
   })();
   let engineWasm = null, engineJs = null;   // versioned URLs from /engine.json (the script too: see serve.py)
   // Resolves once the engine is in the browser's cache (or can't be warmed: then the
@@ -800,7 +822,7 @@
     // one frame when the computer is busy (frames of 250 ms were measured), and then the game
     // never sees the press. mc3frame = the last slow frame the game reported.
     const hold = ms => { const f = window.mc3frame, slow = f && performance.now() - f.at < 3000 ? f.ms : 0;
-      return Math.min(1000, Math.max(ms, slow * 2 + 60)); };
+      return Math.min(2600, Math.max(ms, slow * 2 + 60)); };   // (a covered window: ~1 frame a second)
     const down = () => force({ down: true }, hold(120)), up = () => force({ up: true }, hold(120));
     const left = () => force({ left: true }, hold(120)), right = () => force({ right: true }, hold(120));
     const A = () => force({ a: true }, hold(220)), Bk = () => force({ b: true }, hold(220));
@@ -1421,17 +1443,20 @@
     }
     function joinTick() {
       const now = performance.now(), m = mc3h.mode();
-      if (join.boot) { if (now - join.t0 > 300000) joinHide('no main menu in 5 minutes'); return; }   // still booting
+      if (join.boot) return;                       // still booting: bootDrive ends it either way (playOnlineBoot)
+      // the city loads at the game's pace: a covered window (one frame a second) needs far longer
+      const slow = performance.now() - mc3frame.at < 4000 && mc3frame.ms > 600;
+      if (slow && !join.slowSaid) { join.slowSaid = true; jNote.textContent = 'The game is running very slowly — keep this tab in front: browsers slow down a covered or minimized window.'; }
       let live = false; try { live = !!(window.mc3ghost && mc3ghost.engine && mc3ghost.engine.live); } catch (_) {}
       if (live && m === 0) { joinHide('driving'); return; }
       if (m === 0 && !st.busy) {
         if (!join.t0Load) { join.t0Load = now; joinSay('Loading San Diego…', 'The city is loading — you will spawn in free-roam.'); }
         // eases from 40% toward 97% while the city loads (no measure of it exists)
         jFill.style.width = (40 + 57 * (1 - Math.exp(-(now - join.t0Load) / 12000))).toFixed(1) + '%';
-        if (now - join.t0Load > 60000) joinHide('mode 0 for 60 s');
+        if (now - join.t0Load > (slow ? 240000 : 90000)) joinHide('mode 0 for ' + Math.round((now - join.t0Load) / 1000) + ' s');
       }
       if (m === 3 && !st.busy && now - join.t0 > 4000) joinHide('back at the menu');   // the drive gave up
-      if (now - join.t0 > 150000) joinHide('timed out');
+      if (now - join.t0 > (slow ? 420000 : 180000)) joinHide('timed out');
     }
 
     // Play Online, chosen with A or Start on its row of the main menu. claim() is called on
@@ -1468,7 +1493,8 @@
       for (let i = 0; i < 12 && mc3h.mode() === 3; i++) {
         await mc3h.A();
         joinSay('Joining online…', null, Math.min(38, 15 + 6 * (i + 1)));
-        for (let k = 0; k < 10 && mc3h.mode() === 3; k++) await sl(100);
+        const wait = Math.max(1000, mc3h.hold(0) * 1.5);     // longer when the game's frames are slow
+        for (let k = 0; k < wait / 100 && mc3h.mode() === 3; k++) await sl(100);
       }
       st.last = mc3h.mode() === 3 ? 'stopped in mode 3' : 'loading free-roam';
       log('[PLAY] ' + st.last);
@@ -1481,30 +1507,124 @@
     // thing on every one of them (measured 2026-11-11): it skips the legal text (once the game
     // allows it), leaves the title, loads the selected profile -- or, with no profile yet,
     // opens "Create Profile" and accepts the name it offers ("Player 1"). So, while the boot
-    // card is up, the page presses Start until the main menu has been built, checking for the
-    // menu right before every press so the last one can't land on it. Pressing all along also
-    // keeps the title from idling back to the legal screen (its attract loop).
+    // card is up, the page presses Start -- but only on those screens. Which one is up is read
+    // from the front end's Flash movie variables (measured 2026-11-11):
+    //   legal text            no movie variables yet (the front end is still loading)
+    //   title                 savegamescreen = 0
+    //   profile list / name   savegamescreen = 1
+    //   loading the profile   both gone (the main menu's movie is loading)
+    //   main menu             currentselection back, savegamescreen gone
+    // Once the profile has been taken (savegamescreen 1 -> gone) or the main menu's movie is
+    // up, no more presses: a Start on the main menu would open Career (that, on a slow frame,
+    // is what left a boot behind the card with the menu never seen). The main menu counts as
+    // reached when its labels are found (scan), or -- if they aren't, after a whole-heap scan
+    // -- from the movie variables alone. Pressing all along the legal/title stretch also keeps
+    // the title from idling back to the legal screen (its attract loop). Time limits run from
+    // the last change of screen, and are generous: a covered or minimized browser window
+    // runs the game at about one frame a second.
+    const mvars = {};
+    function movieVar(name) {                       // a number variable of the front end's movie, or null
+      let m; try { m = mem(); } catch (_) { return null; }
+      const ok = va => isName(m, m.u32[(m.base + va) >>> 2], name) && m.u32[(m.base + va + 8) >>> 2] === 3;
+      const c = mvars[name] || (mvars[name] = { va: 0, sought: 0 });
+      if (c.va && ok(c.va)) return m.u32[(m.base + c.va + 4) >>> 2];
+      c.va = 0;
+      const now = performance.now(); if (now - c.sought < 1000) return null;   // looked recently: not there
+      c.sought = now;
+      for (let i = (m.base + LABELS0) >>> 2, e = (m.base + VA1) >>> 2; i < e; i++) {
+        if (m.u32[i + 2] !== 3) continue;
+        const va = ((i << 2) - m.base) >>> 0;
+        if (ok(va)) { c.va = va; return m.u32[i + 1]; }
+      }
+      return null;
+    }
+    function bootScreen() {
+      const sg = movieVar('savegamescreen'), cs = movieVar('currentselection');
+      return sg === 1 ? 'profile' : sg === 0 ? 'title' : cs !== null ? 'menu' : 'loading';
+    }
+    const slowFrames = () => performance.now() - mc3frame.at < 4000 && mc3frame.ms > 600;
+    // Recovery, when a screen doesn't move on: B, then Start (what got a hung boot going by hand,
+    // 2026-11-11: it backs out of whatever half-opened screen the game is on and comes back in).
+    // At most RECOVER times; after that, or past the deadline, the driver stops and the loading
+    // card says so with a "Continue to main menu" button (mc3boot.stall) -- never a silent hang.
+    const RECOVER = 3;
+    async function press(fn) {
+      st.pressing = true;
+      try { await fn(); } finally { st.pressing = false; }
+    }
+    async function recover(why) {
+      st.recoveries = (st.recoveries || 0) + 1;
+      log('[BOOT] ' + why + ': pressing B, then Start (recovery ' + st.recoveries + ' of ' + RECOVER + ')');
+      await press(mc3h.B); await sl(Math.max(1500, mc3h.hold(0) * 2));
+      await press(mc3h.Start); st.bootPresses++;
+    }
     async function bootDrive() {
-      const t0 = performance.now(); let tFront = 0;
+      const t0 = performance.now(); let tFront = 0, screen = '', tScreen = 0, profileDone = false, tMenu = 0, why = '';
       while (st.autoBoot) {
         await sl(250);
         if (!running) continue;
         const m = mc3h.mode();
-        if (m !== 3) continue;
-        if (!tFront) { tFront = performance.now(); log('[BOOT] front end up after ' + Math.round((tFront - t0) / 1000) + ' s: pressing Start to the main menu'); }
-        if (typeof wasmMemory === 'undefined') continue;
+        if (m !== 3 || typeof wasmMemory === 'undefined') {
+          // the front end never came up (mode 3): the engine is still loading or has failed (mc3boot.fail)
+          if (!tFront && performance.now() - t0 > 600000) { why = 'the game did not reach its menus in 10 minutes'; break; }
+          continue;
+        }
+        const now = performance.now();
+        if (!tFront) { tFront = now; log('[BOOT] front end up after ' + Math.round((tFront - t0) / 1000) + ' s: pressing Start to the main menu'); }
         scan(LABELS0, LABELS1);                                // built yet? (the menu's own loop scans everything too)
         if (st.mainBuilt > 0) break;
-        if (performance.now() - tFront > 150000) { log('[BOOT] no main menu after 150 s of pressing: stopped'); break; }
-        st.pressing = true;
-        try { await mc3h.Start(); st.bootPresses++; (st.pressAt = st.pressAt || []).push(Math.round(performance.now() - tFront)); } finally { st.pressing = false; }
+        const s = bootScreen(), slow = slowFrames();
+        if (s !== screen) { log('[BOOT] ' + s + (screen ? ' (after ' + Math.round((now - tScreen) / 1000) + ' s of ' + screen + ')' : ''));
+          if (screen === 'profile' && s !== 'title') profileDone = true; screen = s; tScreen = now; }
+        st.screen = s; st.slow = slow;
+        // the hard deadline: the whole front end, whatever happens on it
+        if (now - tFront > (slow ? 600000 : 240000)) { why = 'no main menu after ' + Math.round((now - tFront) / 1000) + ' s'; break; }
+        const stuckAfter = slow ? 90000 : 25000;              // a screen that hasn't moved on in this long
+        if (s === 'menu') {
+          // the main menu's movie: no presses. Its labels normally turn up within a second or two.
+          if (!tMenu) tMenu = now;
+          if (now - tMenu > (slow ? 20000 : 8000)) {
+            scan(VA0, VA1);
+            if (st.mainBuilt) break;
+            if ((st.recoveries || 0) < RECOVER) { await recover('main menu movie up but no menu'); tMenu = 0; screen = ''; continue; }
+            log('[BOOT] main menu movie up ' + Math.round((now - tMenu) / 1000) + ' s but its labels were not found: going on from the movie (cursor ' + movieVar('currentselection') + ')');
+            st.mainBuilt++; st.mainActive = true; st.mainVA = st.mainVA || 1;
+            break;
+          }
+          continue;
+        }
+        tMenu = 0;
+        if (s === 'loading' && profileDone) {                 // the profile is loading: wait, don't press
+          if (now - tScreen > (slow ? 240000 : 60000)) {
+            if ((st.recoveries || 0) < RECOVER) { await recover('the profile is taking ' + Math.round((now - tScreen) / 1000) + ' s to load'); tScreen = performance.now(); continue; }
+            why = 'the profile did not finish loading'; break;
+          }
+          continue;
+        }
+        if ((s === 'title' || s === 'profile') && now - tScreen > stuckAfter) {
+          if ((st.recoveries || 0) < RECOVER) { await recover('the ' + s + ' screen has not moved on in ' + Math.round((now - tScreen) / 1000) + ' s'); tScreen = performance.now(); continue; }
+          why = 'stuck on the ' + s + ' screen'; break;
+        }
+        await press(mc3h.Start); st.bootPresses++; (st.pressAt = st.pressAt || []).push(Math.round(performance.now() - tFront));
         const gap = st.bootGap || 600;
         for (let k = 0; k < gap / 100 && !st.mainBuilt; k++) await sl(100);
       }
       if (st.mainBuilt > 0) log('[BOOT] main menu after ' + Math.round((performance.now() - (tFront || t0)) / 100) / 10 + ' s in the front end (' + st.bootPresses + ' presses of Start)');
+      else { st.bootFailed = why || 'stopped'; log('[BOOT] gave up: ' + st.bootFailed + ' (screen: ' + (st.screen || 'none') + ')'); bootStalled(); }
       st.autoBoot = false;
       if (st.playOnline) playOnlineBoot();
     }
+    // No main menu: the loading card stays, says what happened and offers the game as it is.
+    function bootStalled() {
+      const slowNote = st.slow ? ' The game was running very slowly — keep its tab in front: browsers slow down a covered or minimized window.' : '';
+      const where = { loading: 'its intro screens', title: 'the title screen', profile: 'the profile screen', menu: 'the main menu' }[st.screen] || 'its intro screens';
+      const msg = 'The game stopped on ' + where + ' (' + st.bootFailed + ').' + slowNote +
+        ' Continue to see the game and press Enter or Start yourself, or reload the page to try again.';
+      const cont = () => { if (join.on) joinHide('boot stalled: continued'); try { document.getElementById('canvas').focus(); } catch (_) {} };
+      if (window.mc3boot && !mc3boot.st.done) mc3boot.stall(msg, cont);
+      else { joinFail(msg); }
+    }
+    const bootCardUp = () => !!(window.mc3boot && !mc3boot.st.done);
     // ?PLAY_ONLINE=1: from the main menu straight on to Arcade > Cruise, the same drive as the
     // in-game Play Online (goOnline: Arcade is row 1, so the Xbox Live screen never shows),
     // with st.online set (the engine empties the streets) and the relay room joined.
@@ -1512,7 +1632,8 @@
       st.playOnline = false;
       join.boot = false; join.t0 = performance.now(); jEl.classList.remove('under');
       if (st.mainBuilt > 0) { log('[PLAY] ?PLAY_ONLINE=1: going straight to free-roam'); goOnline(); }
-      else joinFail('The game did not reach its menu');
+      else if (bootCardUp()) joinHide('boot stalled');          // the loading card says why, with its Continue button
+      else joinFail('The game did not reach its main menu (' + (st.screen || 'no screen') + (st.slow ? ', running very slowly' : '') + ')');
     }
     if (st.autoBoot) bootDrive();
     if (PLAY_ONLINE) joinShow(true);
