@@ -799,11 +799,23 @@
       wrt(rx, w, new Uint8Array([n & 0xFF, (n >> 8) & 0xFF])); wrt(rx, w + 2, bytes);
       Atomics.store(u32, wI, (w + 2 + n) >>> 0);
     }
-    function onBinary(data) { const bytes = new Uint8Array(data); for (const cb of listeners) { try { cb(bytes); } catch (_) {} }
+    function onOne(bytes) { for (const cb of listeners) { try { cb(bytes); } catch (_) {} }
       if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x48 && bytes[2] === 0x53 && bytes[3] === 0x54) return;  // 'GHST' ghost frame — not NIC traffic
       if (maps()) pushRx(bytes); }
+    // 'GBAT' (the relay's batch=1): many frames in one message, each as u16 length + bytes --
+    // one browser event for ~20 ms of everyone instead of one per frame (200 players starved
+    // the page's main thread otherwise, 2026-11-11)
+    function onBinary(data) {
+      const bytes = new Uint8Array(data);
+      if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x42 && bytes[2] === 0x41 && bytes[3] === 0x54) {
+        for (let o = 4; o + 2 <= bytes.length; ) { const n = bytes[o] | (bytes[o + 1] << 8); o += 2;
+          if (o + n > bytes.length) break; onOne(bytes.subarray(o, o + n)); o += n; }
+        return;
+      }
+      onOne(bytes);
+    }
     function openWs() {
-      try { ws = new WebSocket(RELAY + '/lan?room=' + encodeURIComponent(room)); }
+      try { ws = new WebSocket(RELAY + '/lan?room=' + encodeURIComponent(room) + '&batch=1'); }
       catch (e) { ws = null; log('[NET] relay unavailable (' + RELAY + ')'); status(); return; }
       ws.binaryType = 'arraybuffer';
       ws.onopen = () => { count = count || 1; log('[NET] joined room "' + room + '"'); status(); };
@@ -1134,6 +1146,7 @@
     // from the game instead of hunting for the car in memory.
     let gt = 0, selfSeq = -1, selfAt = 0, selfPos = null, selfFwd = null;
     const GMAX = 16;
+    let nearList = [], nearAt = 0;                             // others nearest first (engineSync)
     function table() {
       if (!gt && typeof Module !== 'undefined' && Module._web_ghost_table && typeof wasmMemory !== 'undefined') {
         try { gt = Module._web_ghost_table() >>> 0; } catch (_) {}
@@ -1148,7 +1161,19 @@
       if (seq !== selfSeq) { selfSeq = seq; selfAt = performance.now(); selfPos = [f[i + 4], f[i + 5], f[i + 6]]; selfFwd = [f[i + 7], f[i + 9]]; }
       const now = performance.now(), online = !!mc3net.room && inRoam();
       let n = 0;
-      for (const [id, o] of others) {
+      // more players than the engine's table holds (GMAX): the nearest ones (a 200-bot stress
+      // test sent the first 16 heard, wherever they were, and left nearby players without an
+      // arrow or a car)
+      let list = others;
+      if (others.size > GMAX && selfPos) {                     // sorted at most every 200 ms
+        if (!(now - nearAt < 200) || nearList.length !== others.size) {
+          const px = selfPos[0], pz = selfPos[2];
+          nearList = [...others].sort((a, b) => ((a[1].x - px) ** 2 + (a[1].z - pz) ** 2) - ((b[1].x - px) ** 2 + (b[1].z - pz) ** 2));
+          nearAt = now;
+        }
+        list = nearList;
+      }
+      for (const [id, o] of list) {
         if (now - o.t > GONE_MS) { others.delete(id); continue; }
         if (!online || n >= GMAX) continue;
         const g = (p + 72 + n * 24) >>> 2;
@@ -1263,8 +1288,9 @@
     function tagSnap(cam, now) {
       const last = tagSnaps[tagSnaps.length - 1];
       if (last && last.seq === selfSeq) return;
-      const cars = new Map();
-      for (const [id, o] of others) if (now - o.t <= GONE_MS) cars.set(id, tagPos(id, o, now));
+      const cars = new Map(), px = selfPos[0], pz = selfPos[2], near2 = (TAG_NEAR + 60) ** 2;
+      for (const [id, o] of others)                            // only those near enough for a tag
+        if (now - o.t <= GONE_MS && (o.x - px) ** 2 + (o.z - pz) ** 2 < near2) cars.set(id, tagPos(id, o, now));
       tagSnaps.push({ seq: selfSeq, r: renderCount(), t: now, cam: cam ? Float32Array.from(cam) : null, self: selfPos.slice(), cars });
       while (tagSnaps.length > 8) tagSnaps.shift();
     }
@@ -1378,7 +1404,6 @@
       const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       if (dv.getUint32(0, true) !== MAGIC) return;
       const id = dv.getUint32(5, true); if (id === myId) return;
-      let nm = ''; for (let k = 25; k < bytes.length && k < 25 + NAMELEN; k++) { const c = dv.getUint8(k); if (c) nm += String.fromCharCode(c); }
       const o = others.get(id) || {};                          // keep sx/sz across updates for smoothing
       const nx = dv.getFloat32(9, true), nz = dv.getFloat32(17, true), tn = performance.now();
       // velocity, from this position and the one before (smoothed: frames arrive unevenly)
@@ -1390,13 +1415,24 @@
         if (Math.hypot(vx, vz) < 200) { o.vx = (o.vx || 0) + (vx - (o.vx || 0)) * 0.4; o.vz = (o.vz || 0) + (vz - (o.vz || 0)) * 0.4; } else { o.vx = o.vz = 0; } }
       else if (!o.t || tn - o.t >= 500) { o.vx = o.vz = 0; }
       o.x = nx; o.y = dv.getFloat32(13, true); o.z = nz;
-      o.h = dv.getFloat32(21, true); o.name = nm || ('P' + id.toString(16).slice(0, 4)); o.t = performance.now();
-      const str = (at, n) => { let s = ''; for (let k = at; k < at + n && k < bytes.length; k++) { const c = dv.getUint8(k); if (c >= 32 && c < 127) s += String.fromCharCode(c); } return s; };
-      o.cc = asFlag(str(25 + NAMELEN, 2)); o.crew = asCrew(str(27 + NAMELEN, CREWLEN));
-      if (bytes.length >= CAR_AT + CARLEN) o.car = asCar(str(CAR_AT, CARLEN));
+      o.h = dv.getFloat32(21, true); o.t = performance.now();
+      // name, flag, crew and car change rarely: read them once a second, not 15 times (with
+      // 200 players this was a good part of the page's work)
+      if (!(o.strT > o.t - 1000)) {
+        o.strT = o.t;
+        let nm = ''; for (let k = 25; k < bytes.length && k < 25 + NAMELEN; k++) { const c = dv.getUint8(k); if (c) nm += String.fromCharCode(c); }
+        o.name = nm || ('P' + id.toString(16).slice(0, 4));
+        const str = (at, n) => { let s = ''; for (let k = at; k < at + n && k < bytes.length; k++) { const c = dv.getUint8(k); if (c >= 32 && c < 127) s += String.fromCharCode(c); } return s; };
+        o.cc = asFlag(str(25 + NAMELEN, 2)); o.crew = asCrew(str(27 + NAMELEN, CREWLEN));
+        if (bytes.length >= CAR_AT + CARLEN) o.car = asCar(str(CAR_AT, CARLEN));
+      }
       others.set(id, o);
-      engineSync();                                            // straight to the game, not at the next repaint
+      // straight to the game, not at the next repaint -- but at most every 15 ms: with many
+      // players (thousands of frames a second) a sync per frame was most of the page's work
+      const tnow = performance.now();
+      if (tnow - lastFrameSync > 15) { lastFrameSync = tnow; engineSync(); }
     }
+    let lastFrameSync = 0;
     function blip(x, z, color, name, me) {
       const [px, py] = w2c(x, z);
       if (Math.hypot(px - cx, py - cy) > R + 6) return;             // off the map circle

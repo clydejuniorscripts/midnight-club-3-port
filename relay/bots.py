@@ -9,17 +9,28 @@ and the cars the engine puts in the world for them -- without a second player.
     python bots.py [--n 3] [--room mc3] [--relay ws://127.0.0.1:8090]
 
 Stops when the file bots.off appears beside this script (tools_bots.sh stop), or on Ctrl+C.
-A bot takes a place in the room like a player (the relay allows 8 per room).
+Bots join send-only (listen=0): the relay forwards nothing to them and they take no place in
+the room, so --n 200 is a stress test of the relay and of the players' pages, not of the bots.
 
 Frame (little-endian, 55 bytes): 'GHST', u8 1, u32 id, f32 x, f32 y, f32 z, f32 heading,
 10 bytes of name, 2 of country code, 10 of crew name, f32 velocity x, f32 velocity z. heading: the page turns it into the forward row of a car matrix
 (cos, sin), and that row points out of the BACK of a car in this game, so a bot sends the
 direction opposite to its travel.
 """
-import argparse, asyncio, math, os, pathlib, struct, time
+import argparse, asyncio, json, math, os, pathlib, random, struct, time
 import aiohttp
 
 OFF = pathlib.Path(__file__).with_name("bots.off")
+# Whether bots.off has appeared, looked at once a second by one task: each bot looking itself,
+# twice a frame, was ~6,000 file checks a second on the Windows drive at 200 bots (slow from
+# WSL), which stalled them all to 0.7 frames a second (2026-11-11).
+stopping = False
+
+async def watch_off():
+    global stopping
+    while not stopping:
+        stopping = OFF.exists()
+        await asyncio.sleep(1.0)
 SPAWN = (399.3, 0.2, -31.1)                      # Arcade > Cruise, San Diego (measured 2026-11-10)
 NAMES = ["BotRico", "BotAngel", "BotVince", "BotOscar", "BotBishop", "BotLeo", "BotSavo"]
 
@@ -37,6 +48,9 @@ ROUTES = [
      (254.7, 15.7), (227.1, -53.3), (134.6, -250.8)],
 ]
 ROAD_Y = 0.0
+# All over the city (tools_city_routes.py, from the game's HUD map; --near to keep every bot
+# on the three streets above). Loaded in main().
+CITY = []
 
 def route_at(route, s):
     """Point and travel direction at distance s along route driven there and back."""
@@ -62,18 +76,25 @@ def frame(bot_id, x, y, z, heading, name, cc="", crew="", vx=0.0, vz=0.0):
                        name.encode()[:10], cc.encode()[:2], crew.encode()[:10], vx, vz)
 
 async def bot(session, relay, room, k):
-    name = NAMES[k % len(NAMES)]
+    name = NAMES[k] if k < len(NAMES) else f"Bot{k:03d}"
     bot_id = 0xB0700000 + k
-    # each on its own street, at its own speed, starting part of the way along
-    route = ROUTES[k % len(ROUTES)]
-    speed = 18 + 5 * k                            # world units per second
-    s = 60.0 * k
-    while not OFF.exists():
+    # each on one of the streets, at its own speed (14-30 units/s, a city speed for any k),
+    # starting part of the way along so many bots spread out
+    # the first three keep to the streets by the spawn (someone to see straight away); the
+    # rest are spread over the whole city
+    if CITY and k >= len(ROUTES):
+        route = CITY[(k - len(ROUTES)) % len(CITY)]
+        s = random.Random(k).uniform(0, 4000)    # its own place and direction along it
+    else:
+        route = ROUTES[k % len(ROUTES)]
+        s = 60.0 * k + 37.0 * (k // len(ROUTES))
+    speed = 14 + (k * 7) % 17                     # world units per second
+    while not stopping:
         try:
-            async with session.ws_connect(f"{relay}/lan?room={room}&name={name}", heartbeat=20) as ws:
+            async with session.ws_connect(f"{relay}/lan?room={room}&name={name}&listen=0", heartbeat=20) as ws:
                 print(f"{name}: in room {room}", flush=True)
                 last = time.monotonic()
-                while not OFF.exists() and not ws.closed:
+                while not stopping and not ws.closed:
                     now = time.monotonic(); dt = now - last; last = now
                     s += speed * dt
                     x, z, vx, vz = route_at(route, s)
@@ -90,11 +111,17 @@ async def main():
     ap.add_argument("--n", type=int, default=3)
     ap.add_argument("--room", default="mc3")
     ap.add_argument("--relay", default="ws://127.0.0.1:8090")
+    ap.add_argument("--near", action="store_true", help="every bot on the streets by the spawn")
     a = ap.parse_args()
+    cf = pathlib.Path(__file__).with_name("city_routes.json")
+    if not a.near and cf.exists():
+        CITY.extend([tuple(p) for p in r] for r in json.loads(cf.read_text())["routes"])
+        print(f"{len(CITY)} city routes", flush=True)
     if OFF.exists():
         OFF.unlink()
-    async with aiohttp.ClientSession() as session:
-        await asyncio.gather(*(bot(session, a.relay, a.room, k) for k in range(max(1, min(a.n, 6)))))
+    # no connection cap: aiohttp's default (100) stopped a 200-bot run halfway
+    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=0)) as session:
+        await asyncio.gather(watch_off(), *(bot(session, a.relay, a.room, k) for k in range(max(1, min(a.n, 500)))))
     print("bots stopped", flush=True)
 
 if __name__ == "__main__":

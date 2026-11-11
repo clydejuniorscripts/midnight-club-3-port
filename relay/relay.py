@@ -29,6 +29,8 @@ RATE_BYTES = 1_000_000     # per-socket bytes/sec ceiling (>> the ~24 KB/s expec
 RATE_MSGS = 400            # per-socket messages/sec ceiling
 IDLE_SECS = 90             # drop a socket that sends nothing for this long
 OUT_QUEUE = 48             # frames waiting for one slow player; beyond that the oldest go
+OUT_QUEUE_BATCH = 2048     # ... for a player taking batches (batch=1): 20 ms of 200 players is ~60
+BATCH_SECS = 0.02          # batch=1: frames gathered this long go out as one message
 ALLOWED_ORIGINS = set()    # empty = allow any (dev); --origins to restrict (prod)
 
 rooms = defaultdict(dict)  # room_id -> { ws: member }
@@ -40,9 +42,9 @@ class Member:
     # slow player (a poor connection, a busy tab) only ever delays itself. Forwarding used to
     # await each peer in turn: one slow reader held up every sender in the room (measured
     # 2026-11-11: a page's 15 frames/s arrived at 1/s, with 3 s stalls for everyone).
-    __slots__ = ("name", "kind", "joined", "win_t", "win_bytes", "win_msgs", "last", "out", "dropped")
+    __slots__ = ("name", "kind", "joined", "win_t", "win_bytes", "win_msgs", "last", "out", "dropped", "listen", "batch")
     def __init__(self, name, kind):
-        self.out = asyncio.Queue(); self.dropped = 0
+        self.out = asyncio.Queue(); self.dropped = 0; self.listen = True; self.batch = False
         now = time.monotonic()
         self.name = name; self.kind = kind; self.joined = now
         self.win_t = now; self.win_bytes = 0; self.win_msgs = 0; self.last = now
@@ -62,13 +64,19 @@ async def ws_relay(request, kind):
         return web.Response(status=400, text="room required")
     if ALLOWED_ORIGINS and request.headers.get("Origin", "") not in ALLOWED_ORIGINS:
         return web.Response(status=403, text="origin not allowed")
+    # listen=0: a sender only (test bots, bots.py): nothing is forwarded to it, and it takes
+    # no place in the room -- 200 of them can stress the players without filling the room
+    # or being sent each other's 600,000 frames a second. It is not counted in /players.
+    listen = request.query.get("listen", "1") != "0"
     room = rooms[room_id]
-    if len(room) >= MAX_ROOM:
+    if listen and _listeners(room) >= MAX_ROOM:
         return web.Response(status=409, text="room full")
 
     ws = web.WebSocketResponse(max_msg_size=MAX_FRAME + 1024, heartbeat=30)
     await ws.prepare(request)
     me = Member(name, kind)
+    me.listen = listen
+    me.batch = request.query.get("batch") == "1"
     room[ws] = me
 
     async def writer():                  # this player's frames go out here, one at a time
@@ -76,6 +84,24 @@ async def ws_relay(request, kind):
             data = await me.out.get()
             if data is None or ws.closed:
                 return
+            if me.batch:
+                # batch=1: whatever arrives within BATCH_SECS goes out as ONE message, 'GBAT'
+                # then (u16 length, frame) each. With 200 players a page got ~2,750 messages a
+                # second, and handling each as its own browser event starved its main thread
+                # (3.5 page frames a second, 2026-11-11); batched it is ~50.
+                await asyncio.sleep(BATCH_SECS)
+                parts, stop = [data], False
+                while not me.out.empty() and sum(len(p) + 2 for p in parts) < MAX_FRAME:
+                    d = me.out.get_nowait()
+                    if d is None:
+                        stop = True; break
+                    parts.append(d)
+                if len(parts) > 1:
+                    data = b"GBAT" + b"".join(len(p).to_bytes(2, "little") + p for p in parts)
+                if stop:
+                    try: await ws.send_bytes(data)
+                    except Exception: pass
+                    return
             try:
                 await ws.send_bytes(data)
             except Exception:
@@ -90,10 +116,11 @@ async def ws_relay(request, kind):
                 if not me.allow(len(data)):
                     continue  # over the rate cap: drop this frame
                 for peer, m in list(room.items()):
-                    if peer is ws or peer.closed:
+                    if peer is ws or peer.closed or not m.listen:
                         continue
                     q = m.out
-                    while q.qsize() >= OUT_QUEUE:   # that player is behind: its oldest frames go
+                    cap = OUT_QUEUE_BATCH if m.batch else OUT_QUEUE   # a batching player holds a window's worth
+                    while q.qsize() >= cap:         # that player is behind: its oldest frames go
                         try: q.get_nowait(); m.dropped += 1
                         except asyncio.QueueEmpty: break
                     q.put_nowait(data)
@@ -114,18 +141,25 @@ async def lan(request):  return await ws_relay(request, "lan")
 async def roam(request): return await ws_relay(request, "roam")
 
 
+def _listeners(room):
+    """Members that take a place (players), not send-only test bots."""
+    return sum(1 for m in room.values() if m.listen)
+
+
 def _counts():
-    total = sum(len(r) for r in rooms.values())
-    roam_players = sum(len(r) for r in rooms.values()
+    total = sum(_listeners(r) for r in rooms.values())
+    roam_players = sum(_listeners(r) for r in rooms.values()
                        if any(m.kind == "roam" for m in r.values()))
-    rlist = [{"id": rid, "count": len(r), "full": len(r) >= MAX_ROOM,
+    rlist = [{"id": rid, "count": _listeners(r), "full": _listeners(r) >= MAX_ROOM,
+              "bots": len(r) - _listeners(r),
               "kind": next(iter(r.values())).kind if r else "lan"}
              for rid, r in rooms.items()]
     return {
         "players": total,
         "online": total,
         "roam": roam_players,
-        "full": sum(1 for r in rooms.values() if len(r) >= MAX_ROOM),
+        "bots": sum(len(r) - _listeners(r) for r in rooms.values()),
+        "full": sum(1 for r in rooms.values() if _listeners(r) >= MAX_ROOM),
         "queue": 0,
         "roamBusy": roam_players >= MAX_ROOM,
         "rooms": rlist,
@@ -148,7 +182,7 @@ async def players(request):
 
 async def rooms_list(request):
     return web.json_response(
-        [{"id": rid, "count": len(r), "full": len(r) >= MAX_ROOM,
+        [{"id": rid, "count": _listeners(r), "full": _listeners(r) >= MAX_ROOM,
           "kind": next(iter(r.values())).kind if r else "lan"} for rid, r in rooms.items()],
         headers={"Access-Control-Allow-Origin": "*"})
 
