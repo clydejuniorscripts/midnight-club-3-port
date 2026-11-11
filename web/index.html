@@ -372,14 +372,33 @@
         const rd = st.bytes ? Math.min(1, st.bytes / EXPECT) : 1 - Math.exp(-(now - st.tPhase) / 60000);
         // with a pre-download running, most of the bar is its real byte count
         const f = st.preTotal ? 0.6 * Math.min(1, st.pre / st.preTotal) + 0.4 * rd : rd;
-        p = 35 + 64 * f;
         const preDone = st.preTotal && st.pre >= st.preTotal;
+        // Downloads and reads take the bar to 80%; the game's own start-up screens (its intro,
+        // the title, loading the profile -- ~20 s even with everything cached) the rest, so the bar
+        // keeps moving instead of sitting at 99% through them (owner: "stuck at 99%").
+        p = 35 + 45 * f;
+        const mm2 = window.mc3menu;
+        if (st.front && mm2 && mm2.st.autoBoot && (preDone || !st.preTotal)) {
+          if (!st.tFront) st.tFront = now;
+          let scr = mm2.st.screen || 'loading';
+          if (scr === 'profile') st.sawProfile = true;
+          if (scr === 'loading' && st.sawProfile) scr = 'menu';                   // the profile loading, then the menu
+          const base = { loading: 0, title: 0.45, profile: 0.55, menu: 0.92 }[scr] || 0;
+          if (scr !== st.scr) { st.scr = scr; st.tScr = now; }
+          const span = { loading: 0.45, title: 0.1, profile: 0.37, menu: 0.07 }[scr] || 0.2, dur = { loading: 11000, title: 3000, profile: 9000, menu: 3000 }[scr] || 6000;
+          const g = base + span * Math.min(0.95, (now - st.tScr) / dur);
+          p = Math.max(p, 80 + 19 * Math.min(1, g));
+        }
         label = preDone ? 'Loading the game…' : 'Downloading game data…';
         const mb = st.preTotal ? Math.round(st.pre / 1e6) + ' of ' + Math.round(st.preTotal / 1e6) + ' MB downloaded. '
                                : st.bytes ? Math.round(st.bytes / 1e6) + ' MB loaded. ' : '';
         note = preDone ? 'Download complete — the game is starting up.'
                        : mb + 'The first visit takes the longest; after that it starts much faster.';
-        if (preDone && st.front) { label = 'Opening the main menu…'; note = 'Download complete — skipping the intro and loading your profile.'; }
+        if (preDone && st.front) {
+          const scr = window.mc3menu && mc3menu.st.screen;
+          label = scr === 'profile' || (scr === 'loading' && st.sawProfile) ? 'Loading your profile…' : scr === 'title' ? 'Past the title screen…' : scr === 'menu' ? 'Opening the main menu…' : 'Starting the game…';
+          note = 'Download complete — the game is going through its start-up screens.';
+        }
         if (st.front && now - mc3frame.at < 4000 && mc3frame.ms > 600)
           note = 'The game is running very slowly (' + (Math.round(1000 / mc3frame.ms * 10) / 10) + ' frames a second) — keep this tab in front: browsers slow down a covered or minimized window.';
       }
@@ -2538,7 +2557,7 @@
           why = 'stuck on the ' + s + ' screen'; break;
         }
         await press(mc3h.Start); st.bootPresses++; (st.pressAt = st.pressAt || []).push(Math.round(vnow() - tFront));
-        const gap = st.bootGap || 600;
+        const gap = st.bootGap || 150;   // 600 -> 150 ms (2026-11-11): the front end 24.9 -> 20.4 s, the profile screen most
         for (let k = 0; k < gap / 100 && !st.mainBuilt; k++) await sl(100);
       }
       if (st.mainBuilt > 0) log('[BOOT] main menu after ' + Math.round((vnow() - (tFront || t0)) / 100) / 10 + ' s in the front end (' + st.bootPresses + ' presses of Start)');
