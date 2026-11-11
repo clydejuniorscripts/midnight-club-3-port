@@ -859,10 +859,10 @@
     addEventListener('keydown', goFull, true); addEventListener('pointerdown', goFull, true);
 
     // ── Full map (press M): the San Diego map + every player, like GTA V's map ──
-    const fw = document.createElement('div');
+    const fw = document.createElement('div'); fw.id = 'mc3map';
     fw.style.cssText = 'position:fixed;inset:0;z-index:50;display:none;background:rgba(2,4,8,.88);align-items:center;justify-content:center;flex-direction:column;gap:12px';
     const fcv = document.createElement('canvas'); fcv.width = fcv.height = 900;
-    fcv.style.cssText = 'max-width:90vmin;max-height:90vmin;border-radius:12px;box-shadow:0 12px 60px rgba(0,0,0,.7);border:1px solid rgba(255,157,28,.5)';
+    fcv.style.cssText = 'max-width:min(90vmin,calc(100vh - 190px));max-height:min(90vmin,calc(100vh - 190px));border-radius:12px;box-shadow:0 12px 60px rgba(0,0,0,.7);border:1px solid rgba(255,157,28,.5)';
     const ftip = document.createElement('div'); ftip.textContent = 'SAN DIEGO  ·  press M to close';
     ftip.style.cssText = 'color:#ffcf7a;font:600 13px Verdana;letter-spacing:3px';
     // Name entry — PC players type their name here (keyboard works; the game ignores keys while a field is focused).
@@ -1378,6 +1378,269 @@
     return { st, scan, startOnline, cursor, left };
   })();
 
+  // ── Saves: download, import, automatic backups ────────────────────────────
+  // The game's saves (the Xbox hard disk's UDATA: its title folder 54540079 with the
+  // profiles, e.g. "Player 1.mc3") live in this browser's private storage (OPFS), at the
+  // top of it -- the engine mounts it as /game/UDATA (web_host.c). Clearing the site's data
+  // loses them, so here they can be downloaded as a .zip and imported again (a .zip of a
+  // real Xbox's 54540079 folder works too). Every visit whose saves changed since the last
+  // backup keeps a copy in mc3/backups/ (the last 8), which can be restored. An import or a
+  // restore is not written while the game runs (it has the files open, and it read them at
+  // start): it waits in mc3/pending-saves.zip and is put in place at the next start, before
+  // the engine opens anything (beforeBoot, called from the start below). Buttons: the M
+  // panel's SAVES row.
+  window.mc3saves = (function () {
+    const TITLE_RX = /^[0-9A-Fa-f]{8}$/;            // a title's save folder (MC3: 54540079)
+    const KEEP = 8, MAX_BYTES = 64 << 20;
+    const sl = ms => new Promise(r => setTimeout(r, ms));
+    const root = () => navigator.storage.getDirectory();
+    async function mc3Dir(...names) {               // mc3/<names...>, made as needed
+      let d = await (await root()).getDirectoryHandle('mc3', { create: true });
+      for (const n of names) d = await d.getDirectoryHandle(n, { create: true });
+      return d;
+    }
+    // ── the saves: every file under a title folder at the top of the storage ──
+    async function list() {
+      const out = [];
+      async function walk(dir, path) {
+        for await (const [name, h] of dir.entries()) {
+          const p = path ? path + '/' + name : name;
+          if (h.kind === 'directory') await walk(h, p);
+          else out.push({ path: p, handle: h });
+        }
+      }
+      for await (const [name, h] of (await root()).entries())
+        if (h.kind === 'directory' && TITLE_RX.test(name)) await walk(h, name);
+      return out;
+    }
+    async function read(files) {                    // [{path, data: Uint8Array, mtime}]
+      const out = [];
+      for (const f of files) {
+        let file = null;
+        for (let k = 0; k < 4 && !file; k++) {      // the game may have one open for a moment
+          try { file = await f.handle.getFile(); } catch (_) { await sl(250); }
+        }
+        if (!file) throw new Error('"' + f.path + '" is being written by the game; try again in a moment');
+        out.push({ path: f.path, data: new Uint8Array(await file.arrayBuffer()), mtime: file.lastModified });
+      }
+      return out;
+    }
+    const signature = async files => {
+      const parts = [];
+      for (const f of files) { const x = await f.handle.getFile(); parts.push(f.path + ':' + x.size + ':' + x.lastModified); }
+      return parts.sort().join('|');
+    };
+    // ── .zip, by hand (no library): written stored, read stored or deflated ──
+    const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+    const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+    function zip(entries) {
+      const enc = new TextEncoder(), parts = [], central = [];
+      let off = 0;
+      for (const e of entries) {
+        const name = enc.encode(e.path), d = new Date(e.mtime || Date.now()), crc = crc32(e.data);
+        const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+        const date = ((Math.max(1980, d.getFullYear()) - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+        const h = new DataView(new ArrayBuffer(30));
+        h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true);
+        h.setUint16(8, 0, true); h.setUint16(10, time, true); h.setUint16(12, date, true);
+        h.setUint32(14, crc, true); h.setUint32(18, e.data.length, true); h.setUint32(22, e.data.length, true);
+        h.setUint16(26, name.length, true); h.setUint16(28, 0, true);
+        const c = new DataView(new ArrayBuffer(46));
+        c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true);
+        c.setUint16(10, 0, true); c.setUint16(12, time, true); c.setUint16(14, date, true); c.setUint32(16, crc, true);
+        c.setUint32(20, e.data.length, true); c.setUint32(24, e.data.length, true); c.setUint16(28, name.length, true);
+        c.setUint32(42, off, true);
+        parts.push(new Uint8Array(h.buffer), name, e.data);
+        central.push(new Uint8Array(c.buffer), name);
+        off += 30 + name.length + e.data.length;
+      }
+      const cdSize = central.reduce((s, p) => s + p.length, 0);
+      const z = new DataView(new ArrayBuffer(22));
+      z.setUint32(0, 0x06054b50, true); z.setUint16(8, entries.length, true); z.setUint16(10, entries.length, true);
+      z.setUint32(12, cdSize, true); z.setUint32(16, off, true);
+      return new Blob([...parts, ...central, new Uint8Array(z.buffer)], { type: 'application/zip' });
+    }
+    async function unzip(blob) {
+      const buf = new Uint8Array(await blob.arrayBuffer()), dv = new DataView(buf.buffer);
+      let e = -1;
+      for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; }
+      if (e < 0) throw new Error('not a .zip file');
+      const n = dv.getUint16(e + 10, true), dec = new TextDecoder();
+      let p = dv.getUint32(e + 16, true);
+      const out = [];
+      for (let k = 0; k < n; k++) {
+        if (dv.getUint32(p, true) !== 0x02014b50) throw new Error('damaged .zip file');
+        const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), size = dv.getUint32(p + 24, true);
+        const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true);
+        const lo = dv.getUint32(p + 42, true), name = dec.decode(buf.subarray(p + 46, p + 46 + nl)).replace(/\\/g, '/');
+        p += 46 + nl + xl + cl;
+        if (name.endsWith('/')) continue;
+        const at = lo + 30 + dv.getUint16(lo + 26, true) + dv.getUint16(lo + 28, true);
+        let data = buf.subarray(at, at + csize);
+        if (method === 8) data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+        else if (method !== 0) throw new Error('"' + name + '" is packed in a way this page cannot read (use a plain .zip)');
+        if (data.length !== size) throw new Error('damaged .zip file ("' + name + '")');
+        out.push({ path: name, data });
+      }
+      return out;
+    }
+    // Only save folders: each path from its title folder down (a folder around it, e.g.
+    // UDATA/, is dropped); nothing that climbs out or touches the disc copy.
+    function savesIn(entries) {
+      const out = [];
+      let bytes = 0;
+      for (const e of entries) {
+        const segs = e.path.split('/');
+        const i = segs.findIndex(s => TITLE_RX.test(s));
+        if (i < 0) continue;
+        const rest = segs.slice(i);
+        if (rest.some(s => !s || s === '.' || s === '..') || rest.length < 2) continue;
+        bytes += e.data.length;
+        out.push({ path: rest.join('/'), data: e.data });
+      }
+      if (!out.length) throw new Error('no game saves in that file (expected a 54540079 folder)');
+      if (bytes > MAX_BYTES) throw new Error('that file is too big to be game saves');
+      return out;
+    }
+    // ── backups (mc3/backups/<time>.zip, the last KEEP) ──
+    const stamp = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    async function backups() {
+      const d = await mc3Dir('backups'), out = [];
+      for await (const [name, h] of d.entries())
+        if (h.kind === 'file' && name.endsWith('.zip')) { const f = await h.getFile(); out.push({ name, size: f.size, when: f.lastModified }); }
+      return out.sort((a, b) => b.when - a.when);
+    }
+    async function backupNow(reason) {
+      const files = await list();
+      if (!files.length) return null;
+      const d = await mc3Dir('backups'), sig = await signature(files);
+      let last = '';
+      try { last = await (await (await d.getFileHandle('last.txt')).getFile()).text(); } catch (_) {}
+      if (sig === last && reason !== 'forced') return null;   // nothing changed since the last one
+      const name = stamp() + '.zip';
+      await writeFile(d, name, zip(await read(files)));
+      await writeFile(d, 'last.txt', new Blob([sig]));
+      const all = await backups();
+      for (const b of all.slice(KEEP)) await d.removeEntry(b.name).catch(() => {});
+      return name;
+    }
+    async function writeFile(dir, name, blob) {
+      const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
+      await w.write(blob); await w.close();
+    }
+    // ── putting saves in place (only before the engine starts) ──
+    async function apply(entries) {
+      const r = await root();
+      const titles = [...new Set(entries.map(e => e.path.split('/')[0]))];
+      for (const t of titles) await r.removeEntry(t, { recursive: true }).catch(() => {});
+      for (const e of entries) {
+        const segs = e.path.split('/');
+        let d = r;
+        for (const s of segs.slice(0, -1)) d = await d.getDirectoryHandle(s, { create: true });
+        await writeFile(d, segs[segs.length - 1], new Blob([e.data]));
+      }
+    }
+    async function stage(blob) {                     // checked now, put in place at the next start
+      savesIn(await unzip(blob));
+      await writeFile(await mc3Dir(), 'pending-saves.zip', blob);
+    }
+    // Called once at start, before the engine runs: a staged import first (after a backup of
+    // what it replaces), then a backup if the saves changed. Asks the browser not to evict
+    // this site's storage (Chrome decides by itself, without asking the player).
+    async function beforeBoot() {
+      try { if (navigator.storage.persist) await navigator.storage.persist(); } catch (_) {}
+      try {
+        const d = await mc3Dir();
+        let pending = null;
+        try { pending = await (await d.getFileHandle('pending-saves.zip')).getFile(); } catch (_) {}
+        if (pending) {
+          try {
+            await backupNow('forced');
+            await apply(savesIn(await unzip(pending)));
+            log('[SAVES] imported saves put in place');
+          } catch (e) { log('[SAVES] import failed: ' + (e && e.message || e)); }
+          await d.removeEntry('pending-saves.zip').catch(() => {});
+        }
+        const b = await backupNow('start');
+        if (b) log('[SAVES] backup ' + b);
+      } catch (e) { log('[SAVES] ' + (e && e.message || e)); }
+    }
+    // ── the M panel's SAVES row ──
+    const btnCss = 'background:rgba(10,14,20,.92);color:#fff;border:1px solid rgba(255,157,28,.55);border-radius:7px;' +
+                   'padding:8px 12px;font:600 12px Verdana;cursor:pointer';
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;color:#9aa6b3;font:600 11px Verdana;letter-spacing:1px';
+    const lbl = document.createElement('span'); lbl.textContent = 'SAVES';
+    const bDown = document.createElement('button'); bDown.textContent = 'Download'; bDown.style.cssText = btnCss;
+    const bImp = document.createElement('button'); bImp.textContent = 'Import…'; bImp.style.cssText = btnCss;
+    const pick = document.createElement('input'); pick.type = 'file'; pick.accept = '.zip,application/zip'; pick.hidden = true;
+    const sel = document.createElement('select'); sel.style.cssText = btnCss + ';max-width:46vw';
+    const bRes = document.createElement('button'); bRes.textContent = 'Restore'; bRes.style.cssText = btnCss;
+    const msg = document.createElement('div');
+    msg.style.cssText = 'width:100%;text-align:center;color:#ffcf7a;font:12px Verdana;letter-spacing:0;min-height:15px';
+    row.append(lbl, bDown, bImp, sel, bRes, pick, msg);
+    const say = t => { msg.textContent = t; };
+    const kb = n => (n / 1024).toFixed(0) + ' KB';
+    const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : new Date(t).toLocaleDateString(); };
+    async function refresh() {
+      try {
+        const files = await list(), bs = await backups();
+        const profiles = files.filter(f => /\.mc3$/i.test(f.path)).map(f => f.path.split('/').pop().replace(/\.mc3$/i, ''));
+        sel.textContent = '';
+        sel.add(new Option(bs.length ? 'Backups (' + bs.length + ')' : 'No backups yet', ''));
+        for (const b of bs) sel.add(new Option(new Date(b.when).toLocaleString() + ' · ' + kb(b.size), b.name));
+        bRes.disabled = !bs.length;
+        say(files.length ? (profiles.length ? 'Profiles: ' + profiles.join(', ') : files.length + ' save files') +
+              (bs.length ? ' · last backup ' + ago(bs[0].when) : '')
+            : 'No saves yet: they appear once the game has saved a profile.');
+      } catch (e) { say(String(e && e.message || e)); }
+    }
+    bDown.onclick = async () => {
+      try {
+        const files = await list();
+        if (!files.length) { say('No saves to download yet.'); return; }
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(zip(await read(files)));
+        a.download = 'mc3-saves-' + new Date().toISOString().slice(0, 10) + '.zip';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+        say('Downloaded ' + files.length + ' files. Keep that .zip: Import… puts them back.');
+      } catch (e) { say('Download failed: ' + (e && e.message || e)); }
+    };
+    async function stageAndRestart(blob, what) {
+      await stage(blob);
+      if (typeof running !== 'undefined' && running) {
+        if (confirm(what + ' will replace the saves in this browser (a backup of the current ones is kept).\n\n' +
+                    'The game restarts to load them. Continue?')) location.reload();
+        else { await (await mc3Dir()).removeEntry('pending-saves.zip').catch(() => {}); say('Nothing changed.'); }
+      } else {
+        say(what + ' will be put in place when the game starts.');
+      }
+    }
+    bImp.onclick = () => pick.click();
+    pick.onchange = async () => {
+      const f = pick.files && pick.files[0]; pick.value = '';
+      if (!f) return;
+      try { await stageAndRestart(f, '"' + f.name + '"'); }
+      catch (e) { say('Import failed: ' + (e && e.message || e)); }
+    };
+    bRes.onclick = async () => {
+      if (!sel.value) { say('Choose a backup in the list first.'); return; }
+      try {
+        const f = await (await (await mc3Dir('backups')).getFileHandle(sel.value)).getFile();
+        await stageAndRestart(f, 'The backup from ' + new Date(f.lastModified).toLocaleString());
+      } catch (e) { say('Restore failed: ' + (e && e.message || e)); }
+    };
+    const panel = document.getElementById('mc3map');
+    if (panel) {
+      panel.appendChild(row);
+      new MutationObserver(() => { if (panel.style.display !== 'none') refresh(); })
+        .observe(panel, { attributes: true, attributeFilter: ['style'] });
+    }
+    return { list, backups, backupNow, beforeBoot, refresh, zip, unzip, savesIn, stage };
+  })();
+
   document.getElementById('go').onclick = async () => {
     if (!discMode || running) return;
     running = true;
@@ -1395,6 +1658,9 @@
     // Finish the engine download first (shown on the bar), at most two minutes; after that
     // the engine's own loader takes over either way.
     await Promise.race([engineReady, new Promise(r => setTimeout(r, 120000))]);
+    // saves: a staged import put in place, a backup if they changed -- before the engine
+    // opens them (a few ms; never more than 8 s)
+    await Promise.race([mc3saves.beforeBoot(), new Promise(r => setTimeout(r, 8000))]);
     mc3boot.setPhase('start');
     const s = document.createElement('script');
     s.src = engineJs || 'mcdub3.js';
