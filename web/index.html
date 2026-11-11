@@ -1271,6 +1271,7 @@
         if (u[i] >= 5) { f[i + 223 + n * 2] = o.vx || 0; f[i + 224 + n * 2] = o.vz || 0; }
         f[g + 3] = Math.cos(o.h); f[g + 4] = Math.sin(o.h); u[g + 5] = carKey(id);
         if (u[i] >= 6) u[i + 273 + n] = carKind(o.car);         // their car's kind: the nearest traffic model
+        if (u[i] >= 8) u[i + 384 + n] = arrowColour(id);         // v8 +1536: their minimap arrow's colour (0xRRGGBBAA)
         if (u[i] >= 8) {                                         // v8: their car by its internal name, for a real car of it
           const nm = /^vp_[a-z0-9_]{2,12}$/.test(o.car || '') ? o.car : '', b8 = new Uint8Array(wasmMemory.buffer, p + 1192 + n * 16, 16);
           for (let k = 0; k < 16; k++) b8[k] = k < nm.length ? nm.charCodeAt(k) : 0;
@@ -1400,6 +1401,15 @@
     // first in line for the engine's slots; crew next; then the nearest.
     const styleOf = id => { try { return window.mc3social && mc3social.ghostStyle ? mc3social.ghostStyle(id >>> 0) : null; } catch (_) { return null; } };
     const rankOf = st => st && st.friend ? 0 : st && st.crew ? 1 : 2;
+    // Each player's colour on the game's own minimap (table v8 gcolor): a friend's or crew colour as the
+    // social layer gives it (the same as the M map and the tags), anyone else one of the same palette
+    // by their id -- the same on every screen.
+    const ARROW_PAL = ['#4fc3ff', '#ff5ec4', '#7dff6a', '#b48cff', '#ff8a3d', '#3dffe0', '#ffef5a', '#ff5a5a'];
+    const hexRGBA = h => { const m = /^#?([0-9a-f]{6})$/i.exec(h || ''); return m ? ((parseInt(m[1], 16) << 8) | 0xFF) >>> 0 : 0; };
+    function arrowColour(id) {
+      const st = styleOf(id); if (st && st.color) return hexRGBA(st.color);
+      let h = (id >>> 0) * 2654435761 >>> 0; return hexRGBA(ARROW_PAL[(h >>> 13) % ARROW_PAL.length]);
+    }
     function raceLink() { const r = window.mc3social && mc3social.race;
       return !!(r && r.mode === 'link' && (r.state === 'countdown' || r.state === 'racing')); }
     // Tags move with the picture, not ahead of it: the game thread has usually computed the

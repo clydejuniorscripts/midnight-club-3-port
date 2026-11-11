@@ -145,6 +145,7 @@ static struct mc3_ghost_table {
     uint32_t tp_req;        /* +1508 the page: 1 = put the local car at tp_x/y/z facing tp_hx/hz */
     float    tp_x, tp_y, tp_z, tp_hx, tp_hz;   /* +1512 where (the car's origin), and a forward row (kept for later: the heading isn't changed yet) */
     uint32_t tp_state;      /* +1532 1 done, 0xE.. failed at a step */
+    uint32_t gcolor[MC3_GHOSTS]; /* +1536 the page: ghost i's minimap arrow colour, 0xRRGGBBAA (0 = the game's own) */
 } s_ghosts = { .version = 8, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
 
@@ -154,6 +155,30 @@ void mc3_ghost_ls(int on) { s_ghosts.ls_active = on ? 1u : 0u; if (on) s_ghosts.
 static void quiet_targets(void);   /* online: empty streets (below) */
 
 static uint32_t ghost_f2u(float f) { union { float f; uint32_t u; } v; v.f = f; return v.u; }
+static float ghost_u2f(uint32_t u);
+/* Each player's own arrow colour (gcolor, from the page): the arrow takes its colour as a guest
+ * address of 4 floats (RGBA; the game's "other humans" one is the tunables' +0x30), so the colours
+ * go into 16 x 16 bytes of guest memory taken from the game's allocator (sub_00198790) once per
+ * HUD tunables block, i.e. per level (256 bytes; the level's teardown takes it). */
+extern void sub_00198790(void);
+static uint32_t s_colbuf, s_colbuf_params;
+static uint32_t ghost_colour(uint32_t params, uint32_t k)
+{
+    uint32_t c = s_ghosts.gcolor[k], at;
+    if (!c || k >= MC3_GHOSTS) return params + 0x30u;
+    if (params != s_colbuf_params) {
+        uint32_t esp0 = g_esp, eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
+        PUSH32(g_esp, 16u * MC3_GHOSTS); PUSH32(g_esp, 0x0029D0CBu);
+        sub_00198790();
+        s_colbuf = g_eax; s_colbuf_params = params;
+        g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
+    }
+    if (!s_colbuf || (s_colbuf & 3u)) return params + 0x30u;
+    at = s_colbuf + 16u * k;
+    MEMF(at) = (float)((c >> 24) & 0xFFu) / 255.0f; MEMF(at + 4u) = (float)((c >> 16) & 0xFFu) / 255.0f;
+    MEMF(at + 8u) = (float)((c >> 8) & 0xFFu) / 255.0f; MEMF(at + 12u) = (float)(c & 0xFFu) / 255.0f;
+    return at;
+}
 static float ghost_u2f(uint32_t u) { union { float f; uint32_t u; } v; v.u = u; return v.f; }
 /* guest RAM (the title's heap) or a thread's stack: somewhere a matrix can be */
 static int ghost_va_ok(uint32_t va)
@@ -275,7 +300,7 @@ void sub_000B0A50(void)
                     struct mc3_ghost gh = s_ghosts.g[k];     /* the page may be writing: take a copy */
                     if (!gh.on || !isfinite(gh.x) || !isfinite(gh.z) || !isfinite(gh.fx) || !isfinite(gh.fz))
                         continue;
-                    ghost_arrow(map, mtx, params + 0x30u, params + 0x90u, ghost_f2u(scale), &gh);
+                    ghost_arrow(map, mtx, ghost_colour(params, k), params + 0x90u, ghost_f2u(scale), &gh);
                 }
             }
         }
