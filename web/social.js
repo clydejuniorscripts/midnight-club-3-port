@@ -824,10 +824,43 @@
       if (m.room !== (net.room || 'mc3')) { net.join(m.room); sysLine('Joining ' + nm + "'s room \"" + m.room + '\"…'); }
       if (!m.roam) { panelNote(nm + ' is online but not driving in free-roam right now.', false); return; }
       guide = { pid: m.pid, gid: m.gid >>> 0, name: nm, x: m.x, z: m.z, t: performance.now() };
-      if (typeof window.mc3ghost.teleport === 'function') {
-        try { window.mc3ghost.teleport(m.x + 6, null, m.z + 6); sysLine('Taken to ' + nm + '.'); } catch (e) { sysLine('Could not move the car: ' + (e.message || e), true); }
-      } else sysLine(nm + ' is on your map: follow the marker at the top of the screen.');
       if (mapOpen()) window.mc3ghost.toggleMap(false);
+      if (typeof window.mc3ghost.teleportTo === 'function') teleportToFriend(guide.gid, nm);
+      else sysLine(nm + ' is on your map: follow the marker at the top of the screen.');
+    }
+    // Join's jump (engine 6af4b3df+, mc3ghost.teleportTo): once the friend's position frames arrive in
+    // this room (after the room switch) and this player is driving, the car is put 8 m behind them;
+    // the engine answers in its next frame (teleport().state: '1' done, 'e..' failed). If anything
+    // fails, the guide arrow stays.
+    let tpBusy = false;
+    async function teleportToFriend(g, nm) {
+      if (tpBusy) return; tpBusy = true;
+      const wait = ms => new Promise(r => setTimeout(r, ms));
+      let why = '';
+      try {
+        sysLine('Taking you to ' + nm + '…');
+        let o = null;
+        for (let t0 = performance.now(); performance.now() - t0 < 12000; await wait(250)) {
+          o = ghost.others.get(g >>> 0);
+          if (o && performance.now() - o.t < 1500 && inRoam()) break;
+          o = null;
+        }
+        if (!o) { why = inRoam() ? nm + "'s position didn't arrive" : 'you are not driving in free-roam'; return; }
+        const r = ghost.teleportTo(g >>> 0);
+        if (typeof r === 'string' || !r) { why = r || 'the game said no'; return; }
+        let st = null;
+        for (let t0 = performance.now(); performance.now() - t0 < 4000; await wait(100)) {
+          st = ghost.teleport();
+          if (st && !st.pending && st.state !== '0') break;
+        }
+        if (st && st.state === '1') { sysLine('You are with ' + nm + ' now.'); log('[SOCIAL] teleported to ' + nm); guide = null; return; }
+        why = 'the game could not move the car' + (st ? ' (' + st.state + ')' : '');
+      } catch (e) { why = String(e && e.message || e); }
+      finally {
+        tpBusy = false;
+        if (why) { sysLine('Could not take you there: ' + why + '. Follow the marker at the top of the screen.', true); log('[SOCIAL] teleport failed: ' + why); }
+        renderPanel();
+      }
     }
     // the guide: direction and distance to the friend, at the top of the picture
     const guideEl = document.createElement('div');
