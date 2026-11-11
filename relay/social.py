@@ -695,8 +695,12 @@ def lobby_of(pid):
 
 def _settings(a, old=None):
     o = dict(old or {"mode": "cruise", "city": "San Diego", "track": "", "laps": 2, "traffic": False})
-    if a.get("mode") in MODES: o["mode"] = a["mode"]
-    if a.get("city") in CITIES: o["city"] = a["city"]
+    # the page's choices come from the game's own Arcade rows (mc3menu.raceOptions): ids for
+    # cruise / ctf / paint, the game's names for anything else -- any short clean name is taken
+    md = _clean(a.get("mode"), 24, r"[^A-Za-z0-9 _'.&-]")
+    if md: o["mode"] = md
+    ct = _clean(a.get("city"), 24, r"[^A-Za-z0-9 _'.&-]")
+    if ct: o["city"] = ct
     if "track" in a: o["track"] = _clean(a.get("track"), 32, r"[^A-Za-z0-9_ '.&-]")
     if "laps" in a:
         try: o["laps"] = max(1, min(10, int(a["laps"])))
