@@ -152,7 +152,7 @@
   const bootRep = { id: Math.random().toString(36).slice(2, 10), q: [], n: 0, done: false,
     sys: { cores: navigator.hardwareConcurrency || 0, memGB: navigator.deviceMemory || 0,
            ua: (navigator.userAgent.match(/(Chrome|Firefox|Edg|OPR)\/\d+/) || [''])[0], vis: '' } };
-  const BOOTREP_RX = /^\s*\[(BOOT|PLAY|NET|WEB|SAVES|JOIN|GHOST)\]|PCRTC_START|joined room|first frame/;
+  const BOOTREP_RX = /^\s*\[(BOOT|PLAY|NET|WEB|SAVES|JOIN|GHOST|CAR)]|PCRTC_START|joined room|first frame/;
   // during play too: errors, failed reads, the game's own warnings (black screens, stalls)
   const PLAYREP_RX = /abort|exception|unreachable|RuntimeError|ABI viol|unhandled|unimpl|FAILED|failed|missing|not found|cannot|error|ASSERT|Quitting|out of memory|\[KERNEL\] .*(Terminate|Bugcheck)|SetDisplayMode/i;
   function bootRepAdd(t) {
