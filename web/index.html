@@ -1205,7 +1205,15 @@
       };
       // the direction of travel on the map: the heading is the car's back row, so the reverse
       const mapDir = h => Math.atan2(-Math.sin(h) * (cal.flipZ ? -1 : 1), -Math.cos(h) * (cal.flipX ? -1 : 1));
-      for (const [id, o] of others) if (now - o.t <= GONE_MS) fb(o.sx ?? o.x, o.sz ?? o.z, '#ffe83a', mapDir(o.h || 0), false);
+      for (const [id, o] of others) if (now - o.t <= GONE_MS) {
+        // friends in their colour with their name beside the arrow; everyone else yellow, no names
+        const st = styleOf(id), fr = !!(st && st.friend);
+        fb(o.sx ?? o.x, o.sz ?? o.z, fr && st.color ? st.color : '#ffe83a', mapDir(o.h || 0), false);
+        if (fr) { const [u, v] = uv(o.sx ?? o.x, o.sz ?? o.z), px = u * S, py = v * S;
+          if (px > -30 && px < S + 30 && py > -30 && py < S + 30) {
+            fctx.font = '700 15px Verdana'; fctx.textAlign = 'left'; fctx.lineWidth = 4; fctx.strokeStyle = '#000';
+            fctx.fillStyle = st.color || '#fff'; fctx.strokeText(o.name || '', px + 16, py + 5); fctx.fillText(o.name || '', px + 16, py + 5); } }
+      }
       if (prev) fb(prev[0], prev[2], '#ff2e2e', null, true);
     }
 
@@ -1250,7 +1258,10 @@
       if (others.size > 1 && selfPos) {
         if (!(now - nearAt < 200) || nearList.length !== others.size) {
           const px = selfPos[0], pz = selfPos[2];
-          nearList = [...others].sort((a, b) => ((a[1].x - px) ** 2 + (a[1].z - pz) ** 2) - ((b[1].x - px) ** 2 + (b[1].z - pz) ** 2));
+          // friends first (the minimap and a car whatever their distance), then crew, then the nearest
+          const d2 = o => (o.x - px) ** 2 + (o.z - pz) ** 2, rk = new Map();
+          for (const [id] of others) rk.set(id, rankOf(styleOf(id)));
+          nearList = [...others].sort((a, b) => (rk.get(a[0]) - rk.get(b[0])) || (d2(a[1]) - d2(b[1])));
           nearAt = now;
         }
         list = nearList;
@@ -1381,6 +1392,11 @@
     // Tags only for players this close (metres): far away the car is a few pixels and the
     // tag only clutters the picture (owner, 2026-11-11). They fade in over the last 20 m.
     const TAG_NEAR = 100;
+    // Social layer (social.js): mc3social.ghostStyle(gid) -> null | { friend, crew, color } and
+    // mc3social.hideNames (the M panel's setting). Friends: tags at any distance in their colour,
+    // first in line for the engine's slots; crew next; then the nearest.
+    const styleOf = id => { try { return window.mc3social && mc3social.ghostStyle ? mc3social.ghostStyle(id >>> 0) : null; } catch (_) { return null; } };
+    const rankOf = st => st && st.friend ? 0 : st && st.crew ? 1 : 2;
     // Tags move with the picture, not ahead of it: the game thread has usually computed the
     // next frame (car and camera positions) while the screen still shows the one before, and
     // the picture changes ~20 times a second while this runs at 60. So on every new game
@@ -1407,7 +1423,7 @@
       if (last && last.seq === selfSeq) return;
       const cars = new Map(), hidden = new Set(), px = selfPos[0], pz = selfPos[2], near2 = (TAG_NEAR + 60) ** 2;
       for (const [id, o] of others)                            // only those near enough for a tag
-        if (now - o.t <= GONE_MS && (o.x - px) ** 2 + (o.z - pz) ** 2 < near2) {
+        if (now - o.t <= GONE_MS && ((o.x - px) ** 2 + (o.z - pz) ** 2 < near2 || rankOf(styleOf(id)) === 0)) {
           cars.set(id, tagPos(id, o, now));
           if (carSeen(id) === false) hidden.add(id);           // the game culled the car: behind a wall
         }
@@ -1440,13 +1456,15 @@
         tagSnap(camLive, now);
         const snap = tagShown();                               // the game frame on screen
         const cam = snap.cam, sp = snap.self;
+        const hideNames = !!(window.mc3social && mc3social.hideNames), want = [];
         for (const [id, o] of others) {
           if (now - o.t > GONE_MS) continue;
           const pos = snap.cars.get(id);                       // not in that frame: no tag yet (never a newer guess)
           if (!pos || (snap.hidden && snap.hidden.has(id))) continue;
           const dx = pos[0] - sp[0], dz = pos[2] - sp[2], dist = Math.hypot(dx, dz);
           const ahead = -(dx * rx + dz * rz) + tagCam.back, right = dx * rz - dz * rx;
-          if (dist > TAG_NEAR) continue;
+          const st = styleOf(id), rank = rankOf(st);
+          if (rank > 0 && (dist > TAG_NEAR || hideNames)) continue;   // friends: any distance, even with names hidden
           const car = pos;
           let sx, sy;
           if (cam) {                                           // through the game's own camera
@@ -1458,6 +1476,12 @@
             sy = oy + h / 2 - (((car[1] - sp[1]) + tagCam.head - tagCam.up) / ahead) * f;
           }
           if (sx < ox + 30 || sx > ox + w - 30 || sy < oy + 24 || sy > oy + h - 10) continue;
+          want.push({ id, o, dist, sx, sy, st, rank });
+        }
+        // friends, then crew, then the nearest; a tag that would overlap one already placed is hidden
+        want.sort((a, b) => a.rank - b.rank || a.dist - b.dist);
+        const boxes = [];
+        for (const { id, o, dist, sx, sy, st, rank } of want) {
           let el = tagEls.get(id);
           if (!el) {
             el = document.createElement('div');
@@ -1477,9 +1501,17 @@
           const txt = (shown || !o.cc ? '' : flagText(o.cc) + ' ') + '' + (o.crew || '') + '' + (o.name || 'Player');
           if (el._t !== txt) { const [pre, crew, nm] = txt.split(''); const sp = el.firstChild.children;
             sp[1].textContent = crew; sp[1].style.display = crew ? '' : 'none'; sp[2].textContent = pre + nm; el._t = txt; }
+          const col = st && st.friend && st.color ? st.color : '';
+          if (el._col !== col) { el._col = col; el.firstChild.children[2].style.color = col; }
           const k = Math.max(0.7, Math.min(1.1, 1.15 - dist / 900));
+          // overlap: the tag's box on screen (it sits above sx, sy), against those already placed
+          const bw = (el.offsetWidth || 120) * k, bh = (el.offsetHeight || 30) * k;
+          const box = [sx - bw / 2, sy - bh, sx + bw / 2, sy];
+          if (rank > 0 && boxes.some(b => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
+          boxes.push(box);
           el.style.transform = 'translate(' + sx.toFixed(1) + 'px,' + sy.toFixed(1) + 'px) translate(-50%,-100%) scale(' + k.toFixed(2) + ')';
-          el.style.opacity = Math.max(0, Math.min(1, (TAG_NEAR - dist) / 20)).toFixed(2);
+          // everyone but friends fades with distance: full to 30 m, a third at 100 m
+          el.style.opacity = (rank === 0 ? 1 : 1 - 0.65 * Math.max(0, Math.min(1, (dist - 30) / (TAG_NEAR - 30)))).toFixed(2);
           seen.add(id);
         }
       }
