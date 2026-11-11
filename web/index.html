@@ -152,9 +152,11 @@
   const bootRep = { id: Math.random().toString(36).slice(2, 10), q: [], n: 0, done: false,
     sys: { cores: navigator.hardwareConcurrency || 0, memGB: navigator.deviceMemory || 0,
            ua: (navigator.userAgent.match(/(Chrome|Firefox|Edg|OPR)\/\d+/) || [''])[0], vis: '' } };
-  const BOOTREP_RX = /^\s*\[(BOOT|PLAY|NET|WEB|SAVES|JOIN)\]|PCRTC_START|joined room|first frame/;
+  const BOOTREP_RX = /^\s*\[(BOOT|PLAY|NET|WEB|SAVES|JOIN|GHOST)\]|PCRTC_START|joined room|first frame/;
+  // during play too: errors, failed reads, the game's own warnings (black screens, stalls)
+  const PLAYREP_RX = /abort|exception|unreachable|RuntimeError|ABI viol|unhandled|unimpl|FAILED|failed|missing|not found|cannot|error|ASSERT|Quitting|out of memory|\[KERNEL\] .*(Terminate|Bugcheck)|SetDisplayMode/i;
   function bootRepAdd(t) {
-    if (bootRep.done || bootRep.n > 400) return;
+    if (bootRep.done || bootRep.n > 1500) return;
     bootRep.n++;
     bootRep.q.push([Math.round(performance.now()), String(t).slice(0, 200), mc3frame.ms | 0, document.hidden ? 1 : 0]);
   }
@@ -164,6 +166,23 @@
     try { navigator.sendBeacon('boot-log', new Blob([body], { type: 'application/json' })); } catch (_) {}
   }
   setInterval(() => bootRepFlush(false), 5000);
+  // game mode changes (3 front end, 0 driving / loading, ...) and screens that stop changing
+  { let lastMode = -2, lastFlip = 0, stuckSaid = false;
+    setInterval(() => {
+      let m = -1; try { m = Module._web_game_mode(); } catch (_) { return; }
+      if (m !== lastMode) { bootRepAdd('[MODE] ' + lastMode + ' -> ' + m); lastMode = m; }
+    }, 500); }
+  // F9 (or the M panel's "Report a problem"): the last 400 log lines go to the host, for a
+  // problem that only shows on the screen (a black screen, a freeze)
+  window.mc3report = function (why) {
+    const tail = lines.slice(-400);
+    const body = JSON.stringify({ id: bootRep.id, sys: bootRep.sys, snapshot: String(why || 'F9').slice(0, 80),
+      q: tail.map(s => [Math.round(performance.now()), String(s).slice(0, 220), mc3frame.ms | 0, document.hidden ? 1 : 0]) });
+    try { navigator.sendBeacon('boot-log', new Blob([body], { type: 'application/json' })); } catch (_) {}
+    return tail.length;
+  };
+  addEventListener('keydown', e => { if (e.code === 'F9') { e.preventDefault(); const n = window.mc3report('F9');
+    const s = document.getElementById('status'); if (s) s.textContent = 'problem report sent (' + n + ' lines)'; } }, true);
   addEventListener('pagehide', () => bootRepFlush(true));
   let pcrtcSeen = 0;
   function log(t) {
@@ -171,7 +190,8 @@
     if (!bootRep.done && typeof t === 'string') {
       if (t.indexOf('PCRTC_START') >= 0) { if (pcrtcSeen++ === 0) bootRepAdd('first frame on screen'); }
       else if (BOOTREP_RX.test(t)) bootRepAdd(t);
-      else if (t.startsWith('[hitch]') && bootRep.n < 300 && Math.random() < 0.2) bootRepAdd(t);
+      else if (t.startsWith('[hitch]')) { const h = HITCH.exec(t); if (h && +h[1] > 1500) bootRepAdd(t); else if (bootRep.n < 300 && Math.random() < 0.2) bootRepAdd(t); }
+      else if (PLAYREP_RX.test(t) && !/^\s*\[GPU\]/.test(t)) bootRepAdd(t);
     }
     if (t.charCodeAt(0) === 91 && t.startsWith('[hitch]')) { const h = HITCH.exec(t); if (h) { mc3frame.ms = +h[1]; mc3frame.at = performance.now(); } }
     if (!logAll && NOISE.test(t)) return;
@@ -2008,7 +2028,9 @@
     const bRes = document.createElement('button'); bRes.textContent = 'Restore'; bRes.style.cssText = btnCss;
     const msg = document.createElement('div');
     msg.style.cssText = 'width:100%;text-align:center;color:#ffcf7a;font:12px Verdana;letter-spacing:0;min-height:15px';
-    row.append(lbl, bDown, bImp, sel, bRes, pick, msg);
+    const bRep = document.createElement('button'); bRep.textContent = 'Report a problem'; bRep.style.cssText = btnCss;
+    bRep.onclick = () => { const n = window.mc3report ? window.mc3report('button') : 0; say('Sent the last ' + n + ' lines of the game log to the host. Thanks!'); };
+    row.append(lbl, bDown, bImp, sel, bRes, bRep, pick, msg);
     const say = t => { msg.textContent = t; };
     const kb = n => (n / 1024).toFixed(0) + ' KB';
     const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : new Date(t).toLocaleDateString(); };

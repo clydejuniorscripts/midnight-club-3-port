@@ -242,8 +242,13 @@ async def boot_log(request):
         v = _boots.setdefault(vid, {"first": time.time(), "sys": d.get("sys", {}), "lines": [],
                                     "via": "tunnel" if request.headers.get("Cf-Ray") else "local"})
         v["last"] = time.time()
-        v["lines"].extend((d.get("q") or [])[:400])
-        del v["lines"][600:]
+        if d.get("snapshot"):                      # F9 / "Report a problem": the log's last lines
+            v.setdefault("snapshots", []).append({"t": time.time(), "why": str(d["snapshot"])[:80],
+                                                  "lines": (d.get("q") or [])[:400]})
+            del v["snapshots"][:-3]
+        else:
+            v["lines"].extend((d.get("q") or [])[:400])
+            del v["lines"][:-1500]
         while len(_boots) > 40:
             _boots.pop(min(_boots, key=lambda k: _boots[k]["first"]))
     except Exception:
