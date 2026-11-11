@@ -859,11 +859,25 @@
     // makes menu nav + driving reliable. {up,down,left,right,a,b,x,y,start,back,gas,brake,steer}
     function padOf(f) { let w = 0; if (f.up) w|=1; if (f.down) w|=2; if (f.left) w|=4; if (f.right) w|=8; if (f.start) w|=16; if (f.back) w|=32;
       return [w, f.a?255:0, f.b?255:0, f.x?255:0, f.y?255:0, 0, 0, f.brake?255:0, f.gas?255:0, Math.round((f.steer||0)*32767), 0, 0, 0]; }
-    let iv = null;
-    function force(f, ms) { return new Promise(res => {
-      window.__force = f; if (iv) clearInterval(iv);
-      iv = setInterval(() => { try { Module._web_pad_set(0, ...padOf(f)); } catch (e) {} }, 16);
-      setTimeout(() => { clearInterval(iv); iv = null; window.__force = null; try { Module._web_pad_set(0, 0,0,0,0,0,0,0,0,0,0,0,0); } catch (e) {} setTimeout(res, 150); }, ms); }); }
+    let iv = null, gen = 0;
+    const release = () => { if (iv) clearInterval(iv); iv = null; window.__force = null; try { Module._web_pad_set(0, 0,0,0,0,0,0,0,0,0,0,0,0); } catch (e) {} };
+    // A hidden tab (another tab in front, a minimized window) gets its timers run about once a
+    // minute (Brave/Chrome throttling) while the game itself goes on: a press would be held for
+    // a minute (the menu cursor runs on) and every step of a menu drive would take minutes. So a
+    // press waits until the tab is shown, a press under way is let go the moment the tab hides
+    // (the drives check the screen after each press and make a lost one again), and each press
+    // only ends itself (gen), never a newer one.
+    const visible = () => !document.hidden ? Promise.resolve() : new Promise(r => {
+      const f = () => { if (!document.hidden) { removeEventListener('visibilitychange', f); r(); } };
+      addEventListener('visibilitychange', f); });
+    addEventListener('visibilitychange', () => { if (document.hidden && iv) { gen++; release(); } });
+    async function force(f, ms) {
+      await visible();
+      const my = ++gen;
+      return new Promise(res => {
+        window.__force = f; if (iv) clearInterval(iv);
+        iv = setInterval(() => { try { Module._web_pad_set(0, ...padOf(f)); } catch (e) {} }, 16);
+        setTimeout(() => { if (gen === my) release(); setTimeout(res, 150); }, ms); }); }
     // A press lasts at least two of the game's frames: a fixed 120-220 ms is shorter than
     // one frame when the computer is busy (frames of 250 ms were measured), and then the game
     // never sees the press. mc3frame = the last slow frame the game reported.
@@ -891,7 +905,7 @@
                       .filter(r => r.brake < 40 && r.gas > 50).sort((a, c) => (c.gas - c.brake) - (a.gas - a.brake));
       return res[0] || null;   // {va, brake, gas, pos}
     }
-    return { mode: M, base, force, hold, down, up, left, right, A, B: Bk, Start, drive, brake, vec, findPlayerCar };
+    return { mode: M, base, force, hold, visible, down, up, left, right, A, B: Bk, Start, drive, brake, vec, findPlayerCar };
   })();
 
   // ── Ghosts: other players on a minimap radar (MMO feel) ───────────────────
@@ -1500,7 +1514,16 @@
       }
       return entered;
     }
-    const sl = ms => new Promise(r => setTimeout(r, ms));
+    // The menu drives (boot, Play Online) only move while the tab is shown: a hidden tab's timers
+    // run about once a minute (see mc3h.visible). Their pauses wait for the tab to be shown, and
+    // their time limits run on vnow(), a clock that stands still while the tab is hidden.
+    const sl = async ms => { await mc3h.visible(); await new Promise(r => setTimeout(r, ms)); };
+    let hidTotal = 0, hidSince = document.hidden ? performance.now() : 0;
+    addEventListener('visibilitychange', () => {
+      if (document.hidden) { if (!hidSince) hidSince = performance.now(); }
+      else if (hidSince) { hidTotal += performance.now() - hidSince; hidSince = 0; }
+    });
+    const vnow = () => performance.now() - hidTotal - (hidSince ? performance.now() - hidSince : 0);
     // The menu's cursor is a variable of the Flash movie, "currentselection": the movie
     // keeps its variables as 16-byte entries { name, value, type (3 = number), previous }.
     const mem = () => { const base = Module._web_mem_base() >>> 0; return { base, u32: new Uint32Array(wasmMemory.buffer), u8: new Uint8Array(wasmMemory.buffer) }; };
@@ -1544,7 +1567,7 @@
     // when that card fades at the main menu this one is already in place over the menus.
     function joinShow(boot) {
       if (join.on) return;
-      join.on = true; join.t0 = performance.now(); join.t0Load = 0; join.boot = !!boot;
+      join.on = true; join.t0 = vnow(); join.t0Load = 0; join.boot = !!boot;
       jEl.classList.remove('gone', 'fail'); jEl.classList.add('on'); jEl.classList.toggle('under', !!boot);
       joinSay('Joining online…', 'Getting you into free-roam with everyone online.', 6);
       clearInterval(join.iv); join.iv = setInterval(joinTick, 250);
@@ -1552,7 +1575,7 @@
     function joinHide(why) {
       if (!join.on) return;
       join.on = false; clearInterval(join.iv);
-      log('[PLAY] joining card off after ' + Math.round((performance.now() - join.t0) / 100) / 10 + ' s (' + why + ')');
+      log('[PLAY] joining card off after ' + Math.round((vnow() - join.t0) / 100) / 10 + ' s (' + why + ')');
       jFill.style.width = '100%'; jEl.classList.add('gone');
       setTimeout(() => { if (!join.on) jEl.classList.remove('on', 'gone'); }, 650);
     }
@@ -1561,7 +1584,7 @@
       setTimeout(() => joinHide('failed'), 3500);
     }
     function joinTick() {
-      const now = performance.now(), m = mc3h.mode();
+      const now = vnow(), m = mc3h.mode();
       if (join.boot) return;                       // still booting: bootDrive ends it either way (playOnlineBoot)
       // the city loads at the game's pace: a covered window (one frame a second) needs far longer
       const slow = performance.now() - mc3frame.at < 4000 && mc3frame.ms > 600;
@@ -1590,7 +1613,7 @@
       return true;
     }
     async function goOnline() {
-      if (st.busy) return; st.busy = true; st.entered++; st.online = true; st.tGo = performance.now();
+      if (st.busy) return; st.busy = true; st.entered++; st.online = true; st.tGo = vnow();
       joinShow();
       log('[PLAY] Play Online chosen: starting shared free-roam (San Diego)');
       try {
@@ -1600,7 +1623,7 @@
           if (c < 0) await sl(300); else { await (c > 1 ? mc3h.up() : mc3h.down()); await sl(250); }
         }
         if (c !== 1) throw new Error('could not reach Arcade in the menu (cursor ' + c + ')');
-        log('[PLAY] on Arcade after ' + Math.round((performance.now() - st.tGo) / 100) / 10 + ' s');
+        log('[PLAY] on Arcade after ' + Math.round((vnow() - st.tGo) / 100) / 10 + ' s');
         st.mainActive = false;
         joinSay('Joining online…', null, 15);
         await arcadeToRoam();
@@ -1669,11 +1692,11 @@
     const matchCar = (list, w) => { w = w.toLowerCase(); const part = list.filter(n => n.toLowerCase().includes(w));
       return list.find(n => n.toLowerCase() === w) || (part.length === 1 ? part[0] : null); };
     async function pickCar(row) {
-      const t0 = performance.now(), had = carName(row.text());
+      const t0 = vnow(), had = carName(row.text());
       const done = () => {
         st.car = carName(row.text());
         try { if (window.mc3ghost && mc3ghost.setCar) mc3ghost.setCar(st.car); } catch (_) {}   // what the others are told this player drives
-        log('[CAR] driving the ' + st.car + (CAR_WANT ? ' (asked for ' + CAR_WANT + ')' : '') + ' -- car screen took ' + Math.round((performance.now() - t0) / 100) / 10 + ' s');
+        log('[CAR] driving the ' + st.car + (CAR_WANT ? ' (asked for ' + CAR_WANT + ')' : '') + ' -- car screen took ' + Math.round((vnow() - t0) / 100) / 10 + ' s');
       };
       st.cars = st.cars && st.cars.length ? st.cars : [had];
       if (!CAR_WANT || matchCar([had], CAR_WANT)) { done(); return; }          // nothing to change: no presses
@@ -1722,7 +1745,7 @@
         if (i === 0) {
           let row = null;                                      // the setup screen: wait for its car row
           for (let k = 0; k < Math.max(80, wait / 50) && mc3h.mode() === 3 && !(row = carRow()); k++) await sl(100);
-          if (row) { log('[CAR] Arcade screen up ' + Math.round((performance.now() - (st.tGo || 0)) / 100) / 10 + ' s after Play Online'); try { await pickCar(row); } catch (e) { log('[CAR] ' + (e && e.message || e)); } }
+          if (row) { log('[CAR] Arcade screen up ' + Math.round((vnow() - (st.tGo || 0)) / 100) / 10 + ' s after Play Online'); try { await pickCar(row); } catch (e) { log('[CAR] ' + (e && e.message || e)); } }
           else log('[CAR] no car row on the Arcade screen: going on with the car it had');
         }
       }
@@ -1789,17 +1812,17 @@
       await press(mc3h.Start); st.bootPresses++;
     }
     async function bootDrive() {
-      const t0 = performance.now(); let tFront = 0, screen = '', tScreen = 0, profileDone = false, tMenu = 0, why = '';
+      const t0 = vnow(); let tFront = 0, screen = '', tScreen = 0, profileDone = false, tMenu = 0, why = '';
       while (st.autoBoot) {
         await sl(250);
         if (!running) continue;
         const m = mc3h.mode();
         if (m !== 3 || typeof wasmMemory === 'undefined') {
           // the front end never came up (mode 3): the engine is still loading or has failed (mc3boot.fail)
-          if (!tFront && performance.now() - t0 > 600000) { why = 'the game did not reach its menus in 10 minutes'; break; }
+          if (!tFront && vnow() - t0 > 600000) { why = 'the game did not reach its menus in 10 minutes'; break; }
           continue;
         }
-        const now = performance.now();
+        const now = vnow();
         if (!tFront) { tFront = now; log('[BOOT] front end up after ' + Math.round((tFront - t0) / 1000) + ' s: pressing Start to the main menu'); }
         scan(LABELS0, LABELS1);                                // built yet? (the menu's own loop scans everything too)
         if (st.mainBuilt > 0) break;
@@ -1826,20 +1849,20 @@
         tMenu = 0;
         if (s === 'loading' && profileDone) {                 // the profile is loading: wait, don't press
           if (now - tScreen > (slow ? 240000 : 60000)) {
-            if ((st.recoveries || 0) < RECOVER) { await recover('the profile is taking ' + Math.round((now - tScreen) / 1000) + ' s to load'); tScreen = performance.now(); continue; }
+            if ((st.recoveries || 0) < RECOVER) { await recover('the profile is taking ' + Math.round((now - tScreen) / 1000) + ' s to load'); tScreen = vnow(); continue; }
             why = 'the profile did not finish loading'; break;
           }
           continue;
         }
         if ((s === 'title' || s === 'profile') && now - tScreen > stuckAfter) {
-          if ((st.recoveries || 0) < RECOVER) { await recover('the ' + s + ' screen has not moved on in ' + Math.round((now - tScreen) / 1000) + ' s'); tScreen = performance.now(); continue; }
+          if ((st.recoveries || 0) < RECOVER) { await recover('the ' + s + ' screen has not moved on in ' + Math.round((now - tScreen) / 1000) + ' s'); tScreen = vnow(); continue; }
           why = 'stuck on the ' + s + ' screen'; break;
         }
-        await press(mc3h.Start); st.bootPresses++; (st.pressAt = st.pressAt || []).push(Math.round(performance.now() - tFront));
+        await press(mc3h.Start); st.bootPresses++; (st.pressAt = st.pressAt || []).push(Math.round(vnow() - tFront));
         const gap = st.bootGap || 600;
         for (let k = 0; k < gap / 100 && !st.mainBuilt; k++) await sl(100);
       }
-      if (st.mainBuilt > 0) log('[BOOT] main menu after ' + Math.round((performance.now() - (tFront || t0)) / 100) / 10 + ' s in the front end (' + st.bootPresses + ' presses of Start)');
+      if (st.mainBuilt > 0) log('[BOOT] main menu after ' + Math.round((vnow() - (tFront || t0)) / 100) / 10 + ' s in the front end (' + st.bootPresses + ' presses of Start)');
       else { st.bootFailed = why || 'stopped'; log('[BOOT] gave up: ' + st.bootFailed + ' (screen: ' + (st.screen || 'none') + ')'); bootStalled(); }
       st.autoBoot = false;
       if (st.playOnline) playOnlineBoot();
@@ -1860,7 +1883,7 @@
     // with st.online set (the engine empties the streets) and the relay room joined.
     function playOnlineBoot() {
       st.playOnline = false;
-      join.boot = false; join.t0 = performance.now(); jEl.classList.remove('under');
+      join.boot = false; join.t0 = vnow(); jEl.classList.remove('under');
       if (st.mainBuilt > 0) { log('[PLAY] ?PLAY_ONLINE=1: going straight to free-roam'); goOnline(); }
       else if (bootCardUp()) joinHide('boot stalled');          // the loading card says why, with its Continue button
       else joinFail('The game did not reach its main menu (' + (st.screen || 'no screen') + (st.slow ? ', running very slowly' : '') + ')');
