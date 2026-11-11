@@ -1674,7 +1674,7 @@
                return { state: u[i + 383].toString(16), pending: u[i + 377] }; },
              teleportTo(id) { const o = others.get(id >>> 0); if (!o) return 'no such player';
                const hx = Math.cos(o.h), hz = Math.sin(o.h);                 // out of the back: 8 units behind them
-               return this.teleport(o.x + hx * 8, o.y + 1, o.z + hz * 8, hx, hz); } };
+               return this.teleport(o.x + hx * 8, o.y + 0.3, o.z + hz * 8, hx, hz); } };
   })();
 
   // ── Menu text: reword the game's own on-screen text ──────────────────────

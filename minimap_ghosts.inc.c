@@ -143,7 +143,7 @@ static struct mc3_ghost_table {
                              *       model takes ~2 MB of the main heap, and the city keeps the rest) */
     /* -- teleport (version 8, untested): the local car put down somewhere (a friend's "join") -- */
     uint32_t tp_req;        /* +1508 the page: 1 = put the local car at tp_x/y/z facing tp_hx/hz */
-    float    tp_x, tp_y, tp_z, tp_hx, tp_hz;   /* +1512 where, and its forward row (out of the back) */
+    float    tp_x, tp_y, tp_z, tp_hx, tp_hz;   /* +1512 where (the car's origin), and a forward row (kept for later: the heading isn't changed yet) */
     uint32_t tp_state;      /* +1532 1 done, 0xE.. failed at a step */
 } s_ghosts = { .version = 8, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
@@ -1142,40 +1142,49 @@ static void pc_probe(void)
 
 /* once per frame (from cars_frame): build on request, then keep it beside the local car */
 /* ── Teleport: the local car put down at a place (a friend's "join") ─────────────────────────
- * The physics writes the car's matrix into the matrix holder [VEH+0x1C] (+0x10, 3x4; word +8 its
- * handle in the physics level [0x518B78]); the vehicle manager copies it to the drawn matrix
- * (car+0xA0). As the traffic code does after moving a car (car_tell_level), the holder's matrix
- * is written and the level told: level->vtbl[0x20](handle). Then the drawn matrix the same, so
- * the picture doesn't lag a frame. Speed: the sim's (VEH+8) isn't touched yet -- a moving car
- * keeps going. Untested (2026-11-11). */
+ * Tested live (2026-11-11): the car's position lives in several copies -- its physics object
+ * [sim + 0x68] (sim = VEH+8) at +0x3C and +0x110, the sim's own at +0x80 and +0x170, and the
+ * matrix holder [VEH+0x1C] +0x34 (what the vehicle manager copies to the drawn car+0xC4). Moving
+ * them all by the same amount puts the car there for good (the holder alone was written back by
+ * the physics the next step); the city streams the new place in a moment later. The physics
+ * level is told after (level->vtbl[0x20](handle), as car_tell_level), which files the car in its
+ * new grid cell. Heading and speed are kept as they were (tp_hx/hz unused for now). */
 static void tp_frame(void)
 {
-    uint32_t veh, hold, car, lvl, handle;
-    float m[12], hl;
-    int k;
+    uint32_t veh, hold, car, sim, phys, lvl, handle, k;
+    float dx, dy, dz;
+    static const uint32_t at_phys[2] = { 0x3Cu, 0x110u }, at_sim[2] = { 0x80u, 0x170u };
     if (s_ghosts.tp_req != 1u) return;
     s_ghosts.tp_req = 0;
     if (!ghost_va_ok(s_pc_player) || !ghost_va_ok(veh = MEM32(s_pc_player + 0x14u))) { s_ghosts.tp_state = 0xE1u; return; }
-    hold = MEM32(veh + 0x1Cu); car = MEM32(veh + 0xCu);
-    if (!ghost_va_ok(hold) || !ghost_va_ok(car)) { s_ghosts.tp_state = 0xE2u; return; }
-    hl = sqrtf(s_ghosts.tp_hx * s_ghosts.tp_hx + s_ghosts.tp_hz * s_ghosts.tp_hz);
-    if (!isfinite(s_ghosts.tp_x) || !isfinite(s_ghosts.tp_y) || !isfinite(s_ghosts.tp_z) || !(hl > 1.0e-3f)) { s_ghosts.tp_state = 0xE3u; return; }
-    m[0] = s_ghosts.tp_hz / hl; m[1] = 0.0f; m[2] = -s_ghosts.tp_hx / hl;      /* right */
-    m[3] = 0.0f; m[4] = 1.0f; m[5] = 0.0f;                                       /* up */
-    m[6] = s_ghosts.tp_hx / hl; m[7] = 0.0f; m[8] = s_ghosts.tp_hz / hl;       /* forward (out of the back) */
-    m[9] = s_ghosts.tp_x; m[10] = s_ghosts.tp_y; m[11] = s_ghosts.tp_z;
-    fprintf(stderr, "[TELEPORT] from %.1f %.1f %.1f to %.1f %.1f %.1f (holder %08X handle %04X)\n",
-            MEMF(hold + 0x34u), MEMF(hold + 0x38u), MEMF(hold + 0x3Cu), m[9], m[10], m[11], hold, MEM16(hold + 8u));
-    for (k = 0; k < 12; k++) { MEMF(hold + 0x10u + 4u * (uint32_t)k) = m[k]; MEMF(car + 0xA0u + 4u * (uint32_t)k) = m[k]; }
+    hold = MEM32(veh + 0x1Cu); car = MEM32(veh + 0xCu); sim = MEM32(veh + 8u);
+    phys = ghost_va_ok(sim) ? MEM32(sim + 0x68u) : 0;
+    if (!ghost_va_ok(hold) || !ghost_va_ok(car) || !ghost_va_ok(phys)) { s_ghosts.tp_state = 0xE2u; return; }
+    if (!isfinite(s_ghosts.tp_x) || !isfinite(s_ghosts.tp_y) || !isfinite(s_ghosts.tp_z)) { s_ghosts.tp_state = 0xE3u; return; }
+    /* the copies must agree with the holder now, or this isn't the layout it was tested on */
+    for (k = 0; k < 2; k++)
+        if (fabsf(MEMF(phys + at_phys[k]) - MEMF(hold + 0x34u)) > 5.0f || fabsf(MEMF(phys + at_phys[k] + 8u) - MEMF(hold + 0x3Cu)) > 5.0f)
+            { s_ghosts.tp_state = 0xE6u; fprintf(stderr, "[TELEPORT] physics copy +%X doesn't match: not moved\n", at_phys[k]); return; }
+    dx = s_ghosts.tp_x - MEMF(hold + 0x34u);
+    dy = s_ghosts.tp_y - MEMF(hold + 0x38u);
+    dz = s_ghosts.tp_z - MEMF(hold + 0x3Cu);
+    fprintf(stderr, "[TELEPORT] from %.1f %.1f %.1f to %.1f %.1f %.1f\n",
+            MEMF(hold + 0x34u), MEMF(hold + 0x38u), MEMF(hold + 0x3Cu), s_ghosts.tp_x, s_ghosts.tp_y, s_ghosts.tp_z);
+    for (k = 0; k < 2; k++) {
+        MEMF(phys + at_phys[k]) += dx; MEMF(phys + at_phys[k] + 4u) += dy; MEMF(phys + at_phys[k] + 8u) += dz;
+        MEMF(sim + at_sim[k]) += dx;   MEMF(sim + at_sim[k] + 4u) += dy;   MEMF(sim + at_sim[k] + 8u) += dz;
+    }
+    MEMF(hold + 0x34u) += dx; MEMF(hold + 0x38u) += dy; MEMF(hold + 0x3Cu) += dz;
+    MEMF(car + 0xC4u) += dx;  MEMF(car + 0xC8u) += dy;  MEMF(car + 0xCCu) += dz;
     lvl = MEM32(0x00518B78u); handle = MEM16(hold + 8u);
+    s_ghosts.tp_state = 1u;
     if (handle != 0xFFFFu && ghost_va_ok(lvl) && MEM32(lvl)) {
         uint32_t sp0 = g_esp, ecx0 = g_ecx, eax0 = g_eax, edx0 = g_edx, target = MEM32(MEM32(lvl) + 0x20u);
         recomp_func_t fn = recomp_lookup_manual(target);
         if (!fn) fn = recomp_lookup(target);
         if (fn) { PUSH32(g_esp, handle); g_ecx = lvl; PUSH32(g_esp, 0x000722F7u); fn(); }
         g_esp = sp0; g_ecx = ecx0; g_eax = eax0; g_edx = edx0;
-        s_ghosts.tp_state = fn ? 1u : 0xE5u;
-    } else s_ghosts.tp_state = 0xE4u;
+    }
 }
 
 static void pc_frame(void)
