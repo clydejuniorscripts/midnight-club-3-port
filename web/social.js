@@ -33,28 +33,70 @@
   // (It was the pid's first 32 bits -- the same in every tab and window of one browser -- and a
   // page drops frames carrying its own id, so two players in one browser never saw each other,
   // whoever joined first or last: owner, 2026-11-11.) Where storage is refused, a fresh pid each visit.
-  let pid = lsGet('mc3.pid'), key = lsGet('mc3.key');
-  if (!/^[0-9a-f]{32}$/.test(pid) || key.length < 16) { pid = hex(16); key = hex(16); lsSet('mc3.pid', pid); lsSet('mc3.key', key); }
+  //
+  // One player per open tab: identities are kept in numbered slots (slot 0: mc3.pid / mc3.key,
+  // slot k: mc3.pid.k / mc3.key.k), and a tab holds its slot with a Web Lock for as long as it is
+  // open. A second tab or window of the same browser finds slot 0 taken and uses slot 1 -- its own
+  // player, with its own crew place and name (mc3.name.k), kept for the next time two are open.
+  // (All tabs shared mc3.pid, so two players in one browser were one player to chat, crews and
+  // voice: owner, 2026-11-11.) A reload asks for the slot it had first (sessionStorage).
+  // Without Web Locks (old browsers): slot 0.
+  const ssGet = k => { try { return sessionStorage.getItem(k) || ''; } catch (_) { return ''; } };
+  const ssSet = (k, v) => { try { sessionStorage.setItem(k, v); } catch (_) {} };
+  let pid = '', key = '', slot = 0;
+  const sfx = k => k ? '.' + k : '';
+  function useSlot(k) {
+    slot = k; pid = lsGet('mc3.pid' + sfx(k)); key = lsGet('mc3.key' + sfx(k));
+    if (!/^[0-9a-f]{32}$/.test(pid) || key.length < 16) { pid = hex(16); key = hex(16); lsSet('mc3.pid' + sfx(k), pid); lsSet('mc3.key' + sfx(k), key); }
+    ssSet('mc3.slot', String(k));
+  }
+  const idReady = (async () => {
+    const L = navigator.locks;
+    if (!L || !L.request) { useSlot(0); return; }
+    const hold = k => new Promise(got => {
+      L.request('mc3-player-' + k, { ifAvailable: true }, lock => {
+        got(!!lock);
+        return lock ? new Promise(() => {}) : null;          // held until the tab closes
+      }).catch(() => got(false));
+    });
+    // a reload: the page being left can still hold its lock for a moment, so wait for it
+    // (up to 3 s) rather than become another player
+    const want = ssGet('mc3.slot') === '' ? -1 : parseInt(ssGet('mc3.slot'), 10);
+    if (want >= 0 && want < 16) {
+      for (let t0 = Date.now(); Date.now() - t0 < 3000; await new Promise(r => setTimeout(r, 150)))
+        if (await hold(want)) { useSlot(want); return; }
+    }
+    for (let k = 0; k < 16; k++) if (k !== want && await hold(k)) { useSlot(k); return; }
+    useSlot(0);
+  })().catch(() => useSlot(0));
   const gid = (() => { const a = new Uint32Array(1); do crypto.getRandomValues(a); while (a[0] < 2); return a[0] >>> 0; })();
-  window.mc3id = { pid, gid, get key() { return key; } };
+  window.mc3id = { get pid() { return pid; }, gid, get key() { return key; }, get slot() { return slot; }, ready: idReady };
 
   const log = s => { try { (window.mc3log || []).push(s); } catch (_) {} };
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const flagImg = cc => cc ? '<img src="/flags/' + esc(cc.toLowerCase()) + '.png" alt="' + esc(cc) + '" style="height:11px;vertical-align:-1px;margin-right:4px;border-radius:2px">' : '';
   const who = p => flagImg(p.cc) + (p.crew ? '<span style="color:#ffb300;font-weight:700">[' + esc(p.crew) + ']</span> ' : '') + '<b>' + esc(p.name || 'Player') + '</b>';
 
-  addEventListener('DOMContentLoaded', start);
+  addEventListener('DOMContentLoaded', () => { Promise.race([idReady, new Promise(r => setTimeout(r, 5000))]).then(() => { if (!pid) useSlot(0); start(); }); });
 
   function start() {
     const net = window.mc3net, ghost = window.mc3ghost;
     if (!net || !ghost) { log('[SOCIAL] no mc3net/mc3ghost: social layer off'); return; }
+    // a second player in this browser: its own name (mc3.name.<slot>); mc3.name stays the first
+    // player's, which the page itself reads and writes
+    if (slot > 0) {
+      const first = lsGet('mc3.name');
+      let mine = lsGet('mc3.name.' + slot) || (String(ghost.me.name || 'Player').slice(0, 9) + (slot + 1));
+      ghost.setName(mine); lsSet('mc3.name', first); lsSet('mc3.name.' + slot, ghost.me.name);
+      setInterval(() => { const n = ghost.me.name; if (n !== mine) { mine = n; lsSet('mc3.name.' + slot, n); lsSet('mc3.name', first); } }, 500);
+    }
     const HTTPS = location.protocol === 'https:';
     const RELAY = Q.get('RELAY') || (HTTPS ? ('wss://relay.' + location.hostname.replace(/^(game|play|www)\./, ''))
                                            : ('ws://' + (location.hostname || 'localhost') + ':8090'));
 
     // ── State ──
     let ws = null, room = null, me = null, roster = new Map(), crews = [], lastHello = '';
-    const S = window.mc3social = { get me() { return me; }, roster, get room() { return room; }, pid, gid,
+    const S = window.mc3social = { get me() { return me; }, roster, get room() { return room; }, pid, gid, slot,
       chat: sendChat, crew: crewOp, open: openChat, close: closeChat, voice: null, _ws: () => ws, _testPos: null };
 
     function connect() {
@@ -433,6 +475,6 @@
     }
 
     connect();
-    log('[SOCIAL] player ' + pid.slice(0, 8) + ' · chat T · talk N');
+    log('[SOCIAL] player ' + pid.slice(0, 8) + (slot ? ' (player ' + (slot + 1) + ' in this browser)' : '') + ' · chat T · talk N');
   }
 })();
