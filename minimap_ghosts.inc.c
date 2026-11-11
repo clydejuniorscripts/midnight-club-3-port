@@ -940,6 +940,8 @@ extern void sub_0029CF30(void);
 extern void sub_0029C720(void);
 extern void sub_000EC950(void);
 extern void sub_000885C0(void);
+extern void sub_000E6D60(void);
+extern void sub_000EA070(void);
 
 /* Why the built car isn't drawn (static reading, 2026-11-11): a drawable instance (car + 8) links
  * into its model's instance list (model = [inst + 0x10], list head model + 0x1C, inst +4 prev /
@@ -1138,7 +1140,18 @@ static void pc_frame(void)
     for (k = 0; k < 12; k++) MEMF(car + 0xA0u + 4u * k) = MEMF(lcar + 0xA0u + 4u * k);
     rx = MEMF(lcar + 0xA0u); ry = MEMF(lcar + 0xA4u); rz = MEMF(lcar + 0xA8u);   /* its right row */
     MEMF(car + 0xC4u) += rx * side; MEMF(car + 0xC8u) += ry * side; MEMF(car + 0xCCu) += rz * side;
-    (void)veh;
+    if (s_ghosts.pc_swap & 16u) {
+        /* what the vehicle manager's update (sub_000EBF20) does for each car after copying its
+         * matrix, and a parked car misses: sub_000E6D60(car; [VEH + 0x64]) and car vtbl+8
+         * (sub_000EA070, the visual pose) */
+        uint32_t ebx0 = g_ebx, esi0 = g_esi, edi0 = g_edi, ebp0 = g_ebp, esp0 = g_esp, eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
+        PUSH32(g_esp, MEM32(veh + 0x64u)); PUSH32(g_esp, 0x000EBFCCu);
+        g_ecx = car; sub_000E6D60();
+        g_esp = esp0;
+        PUSH32(g_esp, 0x000EBFD3u);
+        g_ecx = car; sub_000EA070();
+        g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
+    }
 }
 
 /* ── USB: a transfer cleanup that could never end (the free-roam freeze, 2026-11-11) ──────
