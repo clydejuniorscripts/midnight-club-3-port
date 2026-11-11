@@ -1701,10 +1701,12 @@
     }
     const isRecord = (m, va, len) => { for (let z = 1; z <= 8; z++) if (m.u8[m.base + va + 2 * (len + z)] | m.u8[m.base + va + 2 * (len + z) + 1]) return false; return true; };
     // the live car row: a "P1 <kind>: <car>" record right after a "Players: N" record
-    function carRow() {
+    // (lo..hi: where to look; the label records have always been in LABELS0..LABELS1, but a run
+    // where they weren't spent 71 s looking there -- arcadeToRoam also looks through it all)
+    function carRow(lo = LABELS0, hi = LABELS1) {
       let m; try { m = mem(); } catch (_) { return null; }
       const P = 0x50, one = 0x31;                     // 'P', '1'
-      for (let va = LABELS0; va < LABELS1; va += 2) {
+      for (let va = lo + 2; va < hi - 0x400; va += 2) {
         const i = m.base + va;
         if (m.u8[i] !== P || m.u8[i + 1] || m.u8[i + 2] !== one || m.u8[i + 3] || m.u8[i - 2] || m.u8[i - 1]) continue;
         const s = recText(m, va); if (!/^P1 [^:]{1,20}: \S/.test(s) || !isRecord(m, va, s.length)) continue;
@@ -1798,10 +1800,20 @@
         const wait = Math.max(1000, mc3h.hold(0) * 1.5);     // longer when the game's frames are slow
         for (let k = 0; k < wait / 100 && mc3h.mode() === 3; k++) await sl(100);
         if (i === 0) {
-          let row = null;                                      // the setup screen: wait for its car row
-          for (let k = 0; k < Math.max(80, wait / 50) && mc3h.mode() === 3 && !(row = carRow()); k++) await sl(100);
-          if (row) { log('[CAR] Arcade screen up ' + Math.round((vnow() - (st.tGo || 0)) / 100) / 10 + ' s after Play Online'); try { await pickCar(row); } catch (e) { log('[CAR] ' + (e && e.message || e)); } }
-          else log('[CAR] no car row on the Arcade screen: going on with the car it had');
+          // the setup screen: wait for its car row -- by the clock (10 s, 20 s when frames are
+          // slow), looking where the labels usually are, and through the whole heap every 2 s
+          let row = null, how = '', full = 0, scanMs = 0;
+          const t1 = vnow(), limit = slowFrames() ? 20000 : 10000;
+          for (let lastFull = t1; vnow() - t1 < limit && mc3h.mode() === 3;) {
+            const s0 = performance.now();
+            row = carRow(); if (row) { how = 'labels'; break; }
+            if (vnow() - lastFull > 2000) { lastFull = vnow(); full++; row = carRow(VA0, VA1); if (row) { how = 'whole heap'; break; } }
+            scanMs = Math.max(scanMs, performance.now() - s0);
+            await sl(100);
+          }
+          if (row) { log('[CAR] Arcade screen up ' + Math.round((vnow() - (st.tGo || 0)) / 100) / 10 + ' s after Play Online (car row found in the ' + how + (how === 'whole heap' ? ' at ' + row.va.toString(16) : '') + ')');
+                     try { await pickCar(row); } catch (e) { log('[CAR] ' + (e && e.message || e)); } }
+          else log('[CAR] no car row on the Arcade screen after ' + Math.round((vnow() - t1) / 1000) + ' s (' + full + ' whole-heap looks, slowest look ' + Math.round(scanMs) + ' ms): going on with the car it had');
         }
       }
       st.last = mc3h.mode() === 3 ? 'stopped in mode 3' : 'loading free-roam';
