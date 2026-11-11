@@ -68,6 +68,9 @@ class DB:
             CREATE TABLE IF NOT EXISTS pms (id INTEGER PRIMARY KEY AUTOINCREMENT, frm TEXT, too TEXT,
                 text TEXT, t REAL, delivered INTEGER DEFAULT 0);
             CREATE INDEX IF NOT EXISTS pms_to ON pms (too, delivered);
+            CREATE TABLE IF NOT EXISTS results (race TEXT, pid TEXT, name TEXT, mode TEXT, city TEXT, track TEXT,
+                laps INTEGER, ms INTEGER, pos INTEGER, car TEXT, t REAL, PRIMARY KEY (race, pid));
+            CREATE INDEX IF NOT EXISTS results_track ON results (mode, city, track, laps, ms);
         """)
         cols = {r[1] for r in self.c.execute("PRAGMA table_info(players)")}
         if "ip" not in cols:
@@ -368,9 +371,15 @@ def chat(c, m):
     if len(c.chat_t) >= CHAT_BURST:
         fan([c], {"t": "sys", "text": "Slow down: %d messages per %d seconds." % (CHAT_BURST, CHAT_WINDOW)}); return
     c.chat_t.append(now)
-    ch = m.get("ch") if m.get("ch") in ("room", "crew", "near") else "room"
+    ch = m.get("ch") if m.get("ch") in ("room", "crew", "near", "lobby") else "room"
     msg = {"t": "chat", "ch": ch, "text": text, "ts": int(time.time() * 1000),
            "from": {"pid": c.pid, "name": c.name, "cc": c.cc, "crew": tag_of(c.pid)}}
+    if ch == "lobby":
+        L = lobby_of(c.pid)
+        if not L:
+            fan([c], {"t": "sys", "text": "You are not in a race lobby."}); return
+        fan([o for o in clients.values() if o.pid in L["members"]], msg)
+        return
     if ch == "crew":
         cr, _ = crew_of(c.pid)
         if not cr:
@@ -447,6 +456,11 @@ async def ws_social(request):
                     await send(ws, {"t": "name", "name": c.name, "note": c.name_note})
                 await send(ws, me_msg(c.pid))
                 await send(ws, friends_msg(c.pid))
+                await send(ws, lobbies_msg())
+                L = lobby_of(c.pid)
+                if L:
+                    L["members"][c.pid]["gone"] = None
+                    await send(ws, lobby_msg(L))
                 for r in db.q("SELECT p.*, pl.name AS fname, pl.cc AS fcc FROM pms p LEFT JOIN players pl ON pl.pid=p.frm "
                               "WHERE p.too=? AND p.delivered=0 ORDER BY p.id LIMIT 50", c.pid):
                     await send(ws, {"t": "pm", "from": {"pid": r["frm"], "name": r["fname"] or "Player", "cc": r["fcc"] or ""},
@@ -475,6 +489,10 @@ async def ws_social(request):
                 pm(c, m)
             elif t == "where":
                 await send(ws, where(c, str(m.get("pid") or "")))
+            elif t == "lobby":
+                ok, text = lobby_op(c, str(m.get("op") or ""), m)
+                if text:
+                    await send(ws, {"t": "sys" if ok else "err", "text": text, "e": None if ok else text})
             elif t == "claim":
                 ok, text = claim_op(c, bool(m.get("on", True)))
                 await send(ws, {"t": "sys" if ok else "err", "text": text, "e": None if ok else text})
@@ -492,6 +510,9 @@ async def ws_social(request):
             fan(in_room(room), {"t": "part", "pid": c.pid, "gid": c.gid})
             if not by_pid(c.pid):
                 notify_friends(c.pid)
+                L = lobby_of(c.pid)
+                if L:                                    # 30 s to come back (a reload) before leaving it
+                    L["members"][c.pid]["gone"] = time.monotonic()
             cr, _ = crew_of(c.pid)
             if cr:                                   # crew mates see who is online
                 refresh_people([o.pid for o in crew_clients(cr["id"])])
@@ -645,6 +666,224 @@ def where(c, pid):
     o, p = best
     return {"t": "where", "pid": pid, "room": o.room, "gid": o.gid, "x": p[0] if p else None, "z": p[1] if p else None,
             "roam": bool(p)}
+
+
+# --- race lobbies ------------------------------------------------------------------------------
+# A host makes a lobby (name, optional password, who may join, 2-8 players, race settings); the
+# others see the list (lobbies_msg, pushed to everyone on a change), join, ready up; the host
+# starts: a countdown (start_at, relay time) goes to every member, then "racing" with the room
+# the race runs in (race-<id>: its own virtual LAN, so System Link traffic stays among them).
+# Driving each player's game into that race is the page's menu-drive's job (mc3menu.raceStart).
+# Lobbies live in memory: a relay restart ends them. Results are kept (results table).
+
+lobbies = {}              # id -> lobby dict
+LOBBY_MAX = 8             # MC3 System Link holds 8
+COUNTDOWN = 5.0
+GONE_GRACE = 30.0
+MODES = ("circuit", "ordered", "unordered", "autocross", "frenzy", "free")
+CITIES = ("San Diego", "Atlanta", "Detroit", "Tokyo")
+
+
+def lobby_of(pid):
+    for L in lobbies.values():
+        if pid in L["members"]:
+            return L
+    return None
+
+
+def _settings(a, old=None):
+    o = dict(old or {"mode": "circuit", "city": "San Diego", "track": "", "laps": 2, "traffic": False})
+    if a.get("mode") in MODES: o["mode"] = a["mode"]
+    if a.get("city") in CITIES: o["city"] = a["city"]
+    if "track" in a: o["track"] = _clean(a.get("track"), 32, r"[^A-Za-z0-9_ '.&-]")
+    if "laps" in a:
+        try: o["laps"] = max(1, min(10, int(a["laps"])))
+        except Exception: pass
+    if "traffic" in a: o["traffic"] = bool(a["traffic"])
+    return o
+
+
+def lobby_card(L):
+    return {"id": L["id"], "name": L["name"], "host": L["members"][L["host"]]["name"] if L["host"] in L["members"] else "",
+            "locked": bool(L["pw"]), "who": L["who"], "n": len(L["members"]), "max": L["max"], "state": L["state"],
+            "settings": L["settings"]}
+
+
+def lobbies_msg():
+    return {"t": "lobbies", "list": [lobby_card(L) for L in lobbies.values()], "now": time.time()}
+
+
+def lobby_msg(L):
+    on = online_pids()
+    return {"t": "lobby", "id": L["id"], "name": L["name"], "host": L["host"], "locked": bool(L["pw"]), "who": L["who"],
+            "max": L["max"], "state": L["state"], "settings": L["settings"], "room": L["room"], "race": L.get("race"),
+            "start_at": L.get("start_at"), "now": time.time(),
+            "members": [{"pid": p, "name": m["name"], "cc": m["cc"], "crew": tag_of(p), "ready": m["ready"], "online": p in on,
+                         "result": m.get("result")} for p, m in L["members"].items()]}
+
+
+_lobbies_dirty = False
+
+
+def lobbies_changed(L=None):
+    global _lobbies_dirty
+    if L is not None and L["id"] in lobbies:
+        fan([o for o in clients.values() if o.pid in L["members"]], lobby_msg(L))
+    if not _lobbies_dirty:                       # the list, to everyone, at most every 0.3 s
+        _lobbies_dirty = True
+        def flush():
+            global _lobbies_dirty
+            _lobbies_dirty = False
+            fan([o for o in clients.values() if o.pid], lobbies_msg())
+        asyncio.get_event_loop().call_later(0.3, flush)
+
+
+def _leave(L, pid, why=None):
+    L["members"].pop(pid, None)
+    fan(by_pid(pid), {"t": "lobby", "id": None})
+    if why:
+        fan(by_pid(pid), {"t": "sys", "text": why})
+    if not L["members"]:
+        lobbies.pop(L["id"], None)
+    else:
+        if L["host"] == pid:                     # the longest-standing member hosts now
+            L["host"] = next(iter(L["members"]))
+        if L["state"] == "countdown" and len(L["members"]) < 2:
+            L["state"] = "open"; L.pop("start_at", None)
+    lobbies_changed(L)
+
+
+def lobby_op(c, op, a):
+    me = c.pid
+    L = lobby_of(me)
+    if op == "list":
+        fan([c], lobbies_msg()); return True, ""
+    if op == "create":
+        if L:
+            return False, "Leave your lobby first."
+        name = _text(a.get("name"))[:28] or (c.name + "'s race")
+        who = a.get("who") if a.get("who") in ("all", "friends", "crew") else "all"
+        try: mx = max(2, min(LOBBY_MAX, int(a.get("max") or LOBBY_MAX)))
+        except Exception: mx = LOBBY_MAX
+        pw = str(a.get("password") or "")[:32]
+        lid = hashlib.sha256(os.urandom(16)).hexdigest()[:6]
+        L = {"id": lid, "name": name, "host": me, "pw": hashlib.sha256(pw.encode()).hexdigest() if pw else "",
+             "who": who, "max": mx, "state": "open", "settings": _settings(a), "room": "race-" + lid,
+             "members": {me: {"name": c.name, "cc": c.cc, "ready": False, "gone": None}}, "t": time.time()}
+        lobbies[lid] = L
+        lobbies_changed(L)
+        return True, "Race lobby \"%s\" made. Others can join from the RACES list." % name
+    if op == "join":
+        T = lobbies.get(str(a.get("id") or ""))
+        if not T:
+            return False, "That race lobby is gone."
+        if L and L is T:
+            return False, ""
+        if L:
+            return False, "Leave your lobby first."
+        if T["state"] != "open":
+            return False, "That race has started."
+        if len(T["members"]) >= T["max"]:
+            return False, "That race lobby is full."
+        if T["pw"] and hashlib.sha256(str(a.get("password") or "").encode()).hexdigest() != T["pw"]:
+            return False, "Wrong password."
+        if T["who"] == "friends" and not db.one("SELECT 1 FROM friends WHERE a=? AND b=?", T["host"], me):
+            return False, "Only the host's friends can join that one."
+        if T["who"] == "crew":
+            hc, _ = crew_of(T["host"]); mc, _ = crew_of(me)
+            if not hc or not mc or hc["id"] != mc["id"]:
+                return False, "Only the host's crew can join that one."
+        T["members"][me] = {"name": c.name, "cc": c.cc, "ready": False, "gone": None}
+        lobbies_changed(T)
+        return True, ""
+    if not L:
+        return False, "You are not in a race lobby."
+    if op == "leave":
+        _leave(L, me); return True, "You left the race lobby."
+    if op == "ready":
+        if L["state"] != "open":
+            return False, ""
+        L["members"][me]["ready"] = bool(a.get("on", True)); lobbies_changed(L); return True, ""
+    if op == "result":                            # a finished race: time (ms), position (from the game)
+        if L["state"] != "racing":
+            return False, "No race running."
+        try: ms = int(a.get("ms")); pos = int(a.get("pos") or 0)
+        except Exception: return False, "Bad result."
+        if not (1000 <= ms <= 3600_000):
+            return False, "Bad result."
+        st = L["settings"]
+        L["members"][me]["result"] = {"ms": ms, "pos": pos}
+        db.x("INSERT OR REPLACE INTO results (race, pid, name, mode, city, track, laps, ms, pos, car, t) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+             L["race"], me, c.name, st["mode"], st["city"], st["track"], st["laps"], ms, pos, _clean(a.get("car"), 16, r"[^A-Za-z0-9 _.'-]"), time.time())
+        done = [m for m in L["members"].values() if m.get("result")]
+        if len(done) == len(L["members"]):        # everyone in: ranked by time, back to the lobby
+            for i, (p, m) in enumerate(sorted(L["members"].items(), key=lambda x: x[1]["result"]["ms"])):
+                m["result"]["rank"] = i + 1
+            fan([o for o in clients.values() if o.pid in L["members"]], {"t": "results", "id": L["id"], "race": L["race"],
+                 "list": sorted([{"pid": p, "name": m["name"], **m["result"]} for p, m in L["members"].items()], key=lambda r: r["rank"])})
+            L["state"] = "open"
+            for m in L["members"].values(): m["ready"] = False
+        lobbies_changed(L)
+        return True, ""
+    if L["host"] != me:
+        return False, "Only the host can do that."
+    if op == "settings":
+        if L["state"] != "open":
+            return False, ""
+        L["settings"] = _settings(a, L["settings"])
+        if "name" in a: L["name"] = _text(a.get("name"))[:28] or L["name"]
+        if a.get("who") in ("all", "friends", "crew"): L["who"] = a["who"]
+        if "password" in a: L["pw"] = hashlib.sha256(str(a["password"]).encode()).hexdigest() if a.get("password") else ""
+        for m in L["members"].values(): m["ready"] = False   # new settings: everyone ready again
+        lobbies_changed(L); return True, ""
+    if op == "kick":
+        to = str(a.get("pid") or "")
+        if to == me or to not in L["members"]:
+            return False, ""
+        _leave(L, to, "The host took you out of the race lobby."); return True, ""
+    if op == "start":
+        if L["state"] != "open":
+            return False, ""
+        if len(L["members"]) < 2:
+            return False, "A race needs at least 2 players."
+        if not all(m["ready"] for p, m in L["members"].items() if p != me):
+            return False, "Not everyone is ready."
+        L["state"] = "countdown"; L["start_at"] = time.time() + COUNTDOWN
+        L["race"] = L["id"] + "-" + str(int(time.time()))
+        lobbies_changed(L)
+        def go(lid=L["id"], race=L["race"]):
+            T = lobbies.get(lid)
+            if T and T["state"] == "countdown" and T.get("race") == race:
+                T["state"] = "racing"; lobbies_changed(T)
+        asyncio.get_event_loop().call_later(COUNTDOWN, go)
+        return True, ""
+    if op == "cancel":                            # back to the lobby (a countdown or a race nobody finished)
+        L["state"] = "open"; L.pop("start_at", None)
+        for m in L["members"].values(): m["ready"] = False; m.pop("result", None)
+        lobbies_changed(L); return True, ""
+    return False, "Unknown lobby operation."
+
+
+async def lobby_sweeper():
+    while True:
+        await asyncio.sleep(5)
+        now = time.monotonic()
+        for L in list(lobbies.values()):
+            for p, m in list(L["members"].items()):
+                if m.get("gone") and now - m["gone"] > GONE_GRACE and not by_pid(p):
+                    _leave(L, p)
+
+
+async def http_leaderboard(request):
+    """GET /leaderboard?mode=&city=&track=&laps=  best time per player (top 50); no filter: the
+    tracks raced, with how many results each"""
+    q = request.query
+    if not any(k in q for k in ("mode", "city", "track", "laps")):
+        rows = db.q("SELECT mode, city, track, laps, COUNT(*) n, MIN(ms) best FROM results GROUP BY mode, city, track, laps ORDER BY n DESC LIMIT 100")
+        return web.json_response([dict(r) for r in rows], headers=CORS)
+    rows = db.q("SELECT pid, name, MIN(ms) ms, car, t FROM results WHERE mode=? AND city=? AND track=? AND laps=? GROUP BY pid ORDER BY ms LIMIT 50",
+                q.get("mode", "circuit"), q.get("city", "San Diego"), q.get("track", ""), int(q.get("laps", 2) or 2))
+    return web.json_response([{"rank": i + 1, "name": r["name"], "ms": r["ms"], "car": r["car"], "t": r["t"]} for i, r in enumerate(rows)], headers=CORS)
 
 
 # --- claimed names, bans, mutes ---------------------------------------------------------------
@@ -814,6 +1053,23 @@ CORS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Con
         "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "cross-origin"}
 
 
+_online_cache = {"t": 0.0, "body": None}
+lan_listeners = lambda: 0      # set by relay.py: players on the game sockets (bots not counted)
+
+
+async def http_online(request):
+    """GET /online: how many are playing right now, for the website. Public, cached 2 s."""
+    now = time.monotonic()
+    if _online_cache["body"] is None or now - _online_cache["t"] > 2.0:
+        pids = {c.pid for c in clients.values() if c.pid}
+        roaming = {c.pid for c in clients.values() if c.pid and _where(c)}
+        _online_cache["body"] = {"online": max(len(pids), lan_listeners()), "roaming": len(roaming),
+                                 "races": sum(1 for L in lobbies.values() if L["state"] == "racing"),
+                                 "lobbies": len(lobbies), "t": int(time.time())}
+        _online_cache["t"] = now
+    return web.json_response(_online_cache["body"], headers=dict(CORS, **{"Cache-Control": "public, max-age=5"}))
+
+
 async def http_crews(request):
     return web.json_response(list_crews(request.query.get("q", "")[:20]), headers=CORS)
 
@@ -847,6 +1103,11 @@ def install(app):
     db = DB(_db_path())
     app.router.add_get("/social", ws_social)
     app.router.add_get("/crews", http_crews)
+    app.router.add_get("/online", http_online)
+    app.router.add_get("/leaderboard", http_leaderboard)
+    async def _start_sweeper(app):
+        app["lobby_sweeper"] = asyncio.ensure_future(lobby_sweeper())
+    app.on_startup.append(_start_sweeper)
     app.router.add_get("/crew/{tag}", http_crew)
     app.router.add_post("/crew", http_crew_post)
     app.router.add_route("OPTIONS", "/crew", http_options)

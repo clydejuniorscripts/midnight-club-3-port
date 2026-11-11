@@ -227,6 +227,7 @@ def make_app():
     app.router.add_get("/players", players)
     app.router.add_get("/rooms", rooms_list)
     social.install(app)
+    social.lan_listeners = lambda: sum(_listeners(r) for r in rooms.values())
     return app
 
 

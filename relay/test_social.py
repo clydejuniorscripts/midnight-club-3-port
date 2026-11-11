@@ -242,6 +242,48 @@ async def main():
         check(any(m.get("old") and m["text"] == "while you were out" for m in g2.got(t="pm")), "offline message delivered on return")
         await h.say(t="friend", op="remove", pid=g.pid); await asyncio.sleep(0.1)
         check(not g2.got(t="friends")[-1]["list"], "remove")
+
+        # 9. playing now + race lobbies + results
+        on = await (await sess.get(f"{H}/online")).json()
+        check(on["online"] >= 3 and "lobbies" in on, f"GET /online {on}")
+        r1, r2, r3 = P("Ray"), P("Rita"), P("Rob")
+        for q in (r1, r2, r3): await q.open(sess, base, lan=False)
+        await asyncio.sleep(0.1)
+        await r1.say(t="lobby", op="create", name="Night run", password="pw1", max=2, mode="circuit", city="Atlanta", laps=3)
+        await asyncio.sleep(0.5)
+        ll = r2.got(t="lobbies")[-1]["list"]
+        mine = [x for x in ll if x["name"] == "Night run"]
+        check(mine and mine[0]["locked"] and mine[0]["settings"]["city"] == "Atlanta" and mine[0]["n"] == 1, f"lobby list reaches others: {mine}")
+        lid = mine[0]["id"]
+        await r2.say(t="lobby", op="join", id=lid, password="nope"); await asyncio.sleep(0.1)
+        check(any("Wrong password" in (m.get("text") or "") for m in r2.got(t="err")), "wrong password refused")
+        await r2.say(t="lobby", op="join", id=lid, password="pw1"); await asyncio.sleep(0.1)
+        await r3.say(t="lobby", op="join", id=lid, password="pw1"); await asyncio.sleep(0.1)
+        check(any("full" in (m.get("text") or "") for m in r3.got(t="err")), "max players respected")
+        await r1.say(t="lobby", op="start"); await asyncio.sleep(0.1)
+        check(any("ready" in (m.get("text") or "") for m in r1.got(t="err")), "start waits for ready")
+        await r2.say(t="lobby", op="ready", on=True); await asyncio.sleep(0.1)
+        await r2.say(t="chat", ch="lobby", text="gl hf"); await asyncio.sleep(0.1)
+        check(r1.got(t="chat", ch="lobby") and not r3.got(t="chat", ch="lobby"), "lobby chat to members only")
+        await r1.say(t="lobby", op="start"); await asyncio.sleep(0.2)
+        lm = r2.got(t="lobby")[-1]
+        check(lm["state"] == "countdown" and lm["start_at"] > lm["now"] + 4 and lm["room"] == "race-" + lid, f"countdown with start time and race room: {lm['state']}")
+        await asyncio.sleep(5.2)
+        lm = r2.got(t="lobby")[-1]
+        check(lm["state"] == "racing", "racing after the countdown")
+        on = await (await sess.get(f"{H}/online")).json(); check(on["races"] == 1, "/online counts the race")
+        await r1.say(t="lobby", op="result", ms=95000, pos=2); await r2.say(t="lobby", op="result", ms=93000, pos=1)
+        await asyncio.sleep(0.6)
+        res = r1.got(t="results")
+        check(res and res[-1]["list"][0]["name"] == "Rita" and res[-1]["list"][0]["rank"] == 1, f"ranked results: {res[-1]['list'] if res else None}")
+        check(r1.got(t="lobby")[-1]["state"] == "open", "back to the lobby after the race")
+        lb = await (await sess.get(f"{H}/leaderboard?mode=circuit&city=Atlanta&track=&laps=3")).json()
+        check(lb and lb[0]["name"] == "Rita" and lb[0]["ms"] == 93000, f"leaderboard {lb}")
+        await r1.say(t="lobby", op="leave"); await asyncio.sleep(0.5)
+        lm = r2.got(t="lobby")[-1]
+        check(lm["host"] == r2.pid, "host leaves: the other member hosts")
+        await r2.say(t="lobby", op="leave"); await asyncio.sleep(0.5)
+        check(not [x for x in r3.got(t="lobbies")[-1]["list"] if x["id"] == lid], "empty lobby removed")
     await srv.close()
     print("SUMMARY", "OK" if not fails else f"{fails} FAILED")
 

@@ -148,6 +148,9 @@
         case 'friends': onFriends(m); break;
         case 'pm': onPm(m); break;
         case 'where': onWhere(m); break;
+        case 'lobbies': lobbyList = m.list || []; clockAt(m.now); renderPanel(); break;
+        case 'lobby': onLobby(m); break;
+        case 'results': onResults(m); break;
       }
     }
     // ?CREW= from the site: join that crew if this player isn't in one (it must be open)
@@ -156,7 +159,7 @@
 
     // ── Chat ──────────────────────────────────────────────────────────────────────────
     const CH = { room: { label: 'ALL', color: '#e8eef7' }, crew: { label: 'CREW', color: '#ffb300' }, near: { label: 'NEAR', color: '#7dffa0' },
-                 pm: { label: 'PM', color: '#ff8ad8' } };
+                 pm: { label: 'PM', color: '#ff8ad8' }, lobby: { label: 'RACE', color: '#5ec8ff' } };
     const CHS = ['room', 'crew', 'near', 'pm'];     // 'pm': to pmTo (a friend), only while there is one
     let pmTo = null;                                  // { pid, name }
     let chatCh = ['room', 'crew', 'near'].includes(lsGet('mc3.chatch')) ? lsGet('mc3.chatch') : 'room';
@@ -180,6 +183,7 @@
       '#mc3social h3+h3,#mc3social .sec{margin-top:14px}' +
       '#mc3social button{background:#2a2015;color:#ffcf7a;border:1px solid rgba(255,157,28,.6);border-radius:6px;padding:4px 9px;font:600 11px Verdana;cursor:pointer}' +
       '#mc3social button:hover{background:#3b2c1a}' +
+      '#mc3social button:disabled{opacity:.4;cursor:default}' +
       '#mc3social button.on{background:#ff9d1c;color:#111}' +
       '#mc3social input,#mc3social select{background:rgba(10,14,20,.92);color:#fff;border:1px solid rgba(255,157,28,.45);border-radius:6px;padding:4px 7px;font:12px Verdana;outline:none}' +
       '#mc3social .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:5px 0}' +
@@ -238,7 +242,7 @@
       if (document.activeElement === input) {
         if (e.code === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); e.stopImmediatePropagation(); sendChat(input.value); closeChat(); }
         else if (e.code === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeChat(); }
-        else if (e.code === 'Tab') { e.preventDefault(); e.stopImmediatePropagation(); const chs = pmTo ? CHS : CHS.slice(0, 3);
+        else if (e.code === 'Tab') { e.preventDefault(); e.stopImmediatePropagation(); const chs = CHS.slice(0, 3).concat(myLobby ? ['lobby'] : [], pmTo ? ['pm'] : []);
           chatCh = chs[(chs.indexOf(chatCh) + (e.shiftKey ? chs.length - 1 : 1)) % chs.length]; if (chatCh !== 'pm') lsSet('mc3.chatch', chatCh); showCh(); }
         else e.stopImmediatePropagation();          // typing: for the box only
         return;
@@ -323,9 +327,11 @@
       if (V && V.on) h += '<div class="row"><span class="dim">mic</span><span class="meter"><i id="sxMeter"></i></span></div>';
       if (V && V.err) h += '<div class="note err">' + esc(V.err) + '</div>';
       h += '<div class="dim" style="margin-top:6px">' + (TURN.length ? 'TURN relay set.' : 'No TURN relay set: on some networks voice will not connect.') + '</div>';
+      h += racesHtml();
       h += friendsHtml();
       h += quickHtml();
       h += cloudHtml();
+      h += helpHtml();
       h += '<h3 class="sec">CHAT</h3><div class="dim">T (or Enter while driving) to chat. Tab: everyone / crew / nearby.</div>';
       h += '<div class="dim" style="margin-top:6px">' + (roster.size + 1) + ' in room "' + esc(room || '') + '"</div>';
       panel.innerHTML = h;
@@ -337,7 +343,7 @@
       if (op === 'qedit') { quickEdit = !quickEdit; renderPanel(); return; }
       if (op === 'qreset') { QUICK = QDEF.slice(); lsSet('mc3.quick', ''); renderPanel(); return; }
       if (op === 'pfold' || op === 'punfold') { panelMin = op === 'pfold'; lsSet('mc3.panelmin', panelMin ? '1' : ''); renderPanel(); return; }
-      if (cloudClick(op) || friendClick(op, b)) return;
+      if (cloudClick(op) || friendClick(op, b) || raceClick(op, b) || helpClick(op)) return;
       if (op === 'claim' || op === 'unclaim') say({ t: 'claim', on: op === 'claim' });
       else if (op === 'create') { const t = (panel.querySelector('#sxTag').value || '').trim(); crewOp('create', { tag: t, open: !panel.querySelector('#sxInv').checked }); }
       else if (op === 'join' || op === 'decline') crewOp(op, { tag: b.dataset.tag });
@@ -577,6 +583,184 @@
     }
     panel.addEventListener('input', e => { const i = e.target.dataset && e.target.dataset.q; if (i == null) return;
       QUICK[+i] = e.target.value.slice(0, 60) || QDEF[+i]; lsSet('mc3.quick', JSON.stringify(QUICK)); });
+
+    // ── Race lobbies (relay/social.py) ──────────────────────────────────────────────────
+    // A host makes a lobby (name, password, who may join, 2-8 players, mode / city / track /
+    // laps / traffic); the RACES list shows the others' (filter: hide locked ones); members
+    // ready up; the host starts: a countdown on screen (the relay's clock), then the race:
+    // this page moves to the race's own relay room and asks the menu drive to put the game
+    // into it (mc3menu.raceStart). Without that, it shows the settings to pick in Arcade.
+    let lobbyList = [], myLobby = null, hideLocked = lsGet('mc3.hidelocked') === '1', raceMake = false, raceMsg = '', lastResults = null;
+    let clockOff = 0;                                   // relay time - this browser's time (s)
+    function clockAt(t) { if (t) clockOff = t - Date.now() / 1000; }
+    const OPTS = () => { try { const o = window.mc3menu && mc3menu.raceOptions && mc3menu.raceOptions(); if (o && o.modes) return o; } catch (_) {}
+      return { modes: ['circuit', 'ordered', 'unordered', 'autocross', 'frenzy'], cities: ['San Diego', 'Atlanta', 'Detroit', 'Tokyo'], tracks: {} }; };
+    const MODEN = { circuit: 'Circuit', ordered: 'Ordered checkpoints', unordered: 'Unordered checkpoints', autocross: 'Autocross', frenzy: 'Frenzy', free: 'Free' };
+    const setText = st => (MODEN[st.mode] || st.mode) + ' · ' + st.city + (st.track ? ' · ' + st.track : '') + ' · ' + st.laps + ' lap' + (st.laps === 1 ? '' : 's') + (st.traffic ? ' · traffic' : '');
+    let raceStarted = null;                              // the race this page has driven into
+    function onLobby(m) {
+      clockAt(m.now);
+      const was = myLobby;
+      myLobby = m.id ? m : null;
+      S.race = myLobby && myLobby.state !== 'open' ? { id: myLobby.id, race: myLobby.race, room: myLobby.room, state: myLobby.state, members: myLobby.members.map(x => ({ pid: x.pid, name: x.name })) } : null;
+      if (!myLobby && was) { if (chatCh === 'lobby') { chatCh = 'room'; showCh(); } leaveRaceRoom(); }
+      if (myLobby && myLobby.state === 'racing' && raceStarted !== myLobby.race) startRace(myLobby);
+      if (myLobby && myLobby.state === 'open' && raceStarted) leaveRaceRoom();
+      renderPanel(); renderCountdown();
+    }
+    function startRace(L) {
+      raceStarted = L.race;
+      if ((net.room || 'mc3') !== L.room) net.join(L.room);          // the racers' own virtual LAN
+      const me = L.members.find(x => x.pid === pid);
+      const arg = { role: L.host === pid ? 'host' : 'guest', race: L.race, room: L.room, settings: L.settings,
+                    players: L.members.map(x => ({ name: x.name, host: x.pid === L.host })) };
+      if (window.mc3menu && typeof mc3menu.raceStart === 'function') {
+        Promise.resolve().then(() => mc3menu.raceStart(arg)).then(() => sysLine('Race on!'), e => {
+          raceMsg = 'The game could not be put into the race: ' + (e && e.message || e) + '. Pick it in Arcade: ' + setText(L.settings); sysLine(raceMsg, true); renderPanel(); });
+      } else {
+        raceMsg = (arg.role === 'host' ? 'Host the race' : 'Join ' + (L.members.find(x => x.pid === L.host) || {}).name + "'s race") + ' in the game: ' + setText(L.settings) + '.';
+        sysLine(raceMsg);
+      }
+      log('[RACE] start ' + L.race + ' as ' + arg.role + (me ? '' : ' (not a member?)'));
+    }
+    function leaveRaceRoom() {
+      if (!raceStarted) return;
+      raceStarted = null; raceMsg = '';
+      try { if (window.mc3menu && mc3menu.raceLeave) mc3menu.raceLeave(); } catch (_) {}
+      if ((net.room || '').startsWith('race-')) net.join(Q.get('ROOM') || 'mc3');
+    }
+    // a finish, from the menu drive: sent to the relay, which ranks everyone and keeps it
+    try { if (window.mc3menu && typeof mc3menu.onRaceEnd === 'function') mc3menu.onRaceEnd(r => { if (r && r.ms) say({ t: 'lobby', op: 'result', ms: Math.round(r.ms), pos: r.pos | 0, car: r.car || '' }); }); } catch (_) {}
+    S.raceResult = (ms, pos, car) => say({ t: 'lobby', op: 'result', ms: Math.round(ms), pos: pos | 0, car: car || '' });
+    function onResults(m) {
+      lastResults = m;
+      const fmt = ms => Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0') + '.' + String(ms % 1000).padStart(3, '0');
+      sysLine('Race results: ' + m.list.map(r => r.rank + '. ' + r.name + ' ' + fmt(r.ms)).join('  '));
+      leaveRaceRoom(); renderPanel();
+    }
+    // the countdown, big, over the picture
+    const cdEl = document.createElement('div');
+    cdEl.style.cssText = 'position:fixed;inset:0;z-index:47;pointer-events:none;display:none;align-items:center;justify-content:center;flex-direction:column;' +
+      'font:900 120px/1 Verdana,Geneva,sans-serif;color:#ffcf3a;text-shadow:0 4px 0 #7a1d00,0 0 30px rgba(0,0,0,.9)';
+    document.body.appendChild(cdEl);
+    let cdTimer = 0;
+    function renderCountdown() {
+      clearInterval(cdTimer);
+      if (!myLobby || myLobby.state !== 'countdown' || !myLobby.start_at) { cdEl.style.display = 'none'; return; }
+      const tick = () => {
+        const left = myLobby && myLobby.start_at ? myLobby.start_at - (Date.now() / 1000 + clockOff) : -1;
+        if (left <= -1 || !myLobby || myLobby.state === 'open') { cdEl.style.display = 'none'; clearInterval(cdTimer); return; }
+        cdEl.style.display = 'flex';
+        cdEl.innerHTML = (left > 0 ? Math.ceil(left) : 'GO!') + '<div style="font-size:18px;color:#fff;margin-top:14px;text-shadow:0 1px 3px #000">' + esc(myLobby.name) + ' · ' + esc(setText(myLobby.settings)) + '</div>';
+      };
+      tick(); cdTimer = setInterval(tick, 100);
+    }
+    function racesHtml() {
+      let h = '<h3 class="sec">RACES</h3>';
+      const L = myLobby;
+      if (L) {
+        const host = L.host === pid, meM = L.members.find(x => x.pid === pid) || {};
+        h += '<div class="row"><b style="color:#5ec8ff">' + esc(L.name) + '</b>' + (L.locked ? ' 🔒' : '') + '<span class="dim">' + L.members.length + '/' + L.max +
+             (L.who !== 'all' ? ' · ' + (L.who === 'friends' ? "host's friends" : "host's crew") : '') + ' · ' + esc(L.state) + '</span></div>';
+        h += '<div class="dim" style="color:#cfd6de">' + esc(setText(L.settings)) + '</div>';
+        for (const m of L.members) h += '<div class="mem"><span class="dot' + (m.online ? ' on' : '') + '"></span><span class="nm">' + flagImg(m.cc) +
+          (m.crew ? '<span style="color:#ffb300">[' + esc(m.crew) + ']</span> ' : '') + esc(m.name) + (m.pid === L.host ? ' <span style="color:#ffcf7a">host</span>' : '') +
+          (m.pid === L.host ? '' : m.ready ? ' <span style="color:#7dffa0">✓ ready</span>' : ' <span class="dim">not ready</span>') + '</span>' +
+          (host && m.pid !== pid && L.state === 'open' ? '<button data-op="rkick" data-pid="' + m.pid + '" title="Take out of the lobby">✕</button>' : '') + '</div>';
+        if (L.state === 'open') {
+          h += '<div class="row">' + (host ? '<button data-op="rstart"' + (L.members.length < 2 || !L.members.every(m => m.pid === pid || m.ready) ? ' disabled' : '') + '>Start race</button><button data-op="rset">Settings</button>'
+                                           : '<button data-op="rready" class="' + (meM.ready ? 'on' : '') + '">' + (meM.ready ? 'Ready ✓' : 'Ready') + '</button>') +
+               '<button data-op="rleave">Leave</button></div>';
+        } else h += '<div class="row">' + (host ? '<button data-op="rcancel">Back to the lobby</button>' : '') + '<button data-op="rleave">Leave</button></div>';
+        if (raceMake && host && L.state === 'open') h += raceForm(L);
+        if (raceMsg) h += '<div class="note">' + esc(raceMsg) + '</div>';
+      } else if (raceMake) {
+        h += raceForm(null);
+      } else {
+        h += '<div class="row"><button data-op="rmake">Create a race</button><label class="dim"><input type="checkbox" id="sxHideLocked"' + (hideLocked ? ' checked' : '') + '> hide locked</label></div>';
+        const list = lobbyList.filter(x => !(hideLocked && x.locked));
+        if (!list.length) h += '<div class="dim">No races waiting. Create one: others see it here.</div>';
+        for (const x of list) h += '<div class="mem"><span class="nm"><b style="color:#5ec8ff">' + esc(x.name) + '</b>' + (x.locked ? ' 🔒' : '') +
+          ' <span class="dim">' + esc(x.host) + ' · ' + x.n + '/' + x.max + ' · ' + esc(MODEN[x.settings.mode] || x.settings.mode) + ', ' + esc(x.settings.city) +
+          (x.who !== 'all' ? ' · ' + (x.who === 'friends' ? 'friends' : 'crew') + ' only' : '') + '</span></span>' +
+          (x.state === 'open' && x.n < x.max ? '<button data-op="rjoin" data-id="' + x.id + '" data-locked="' + (x.locked ? 1 : 0) + '">Join</button>' : '<span class="dim">' + (x.state === 'open' ? 'full' : 'racing') + '</span>') + '</div>';
+      }
+      if (lastResults && !(L && L.state !== 'open')) {
+        const fmt = ms => Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0') + '.' + String(ms % 1000).padStart(3, '0');
+        h += '<div class="dim" style="margin-top:4px">Last race: ' + lastResults.list.map(r => r.rank + '. ' + esc(r.name) + ' ' + fmt(r.ms)).join(' · ') + '</div>';
+      }
+      return h;
+    }
+    function raceForm(L) {
+      const o = OPTS(), st = L ? L.settings : { mode: 'circuit', city: o.cities[0], track: '', laps: 2, traffic: false };
+      const sel = (id, list, v, name) => '<select id="' + id + '">' + list.map(x => '<option value="' + esc(x) + '"' + (x === v ? ' selected' : '') + '>' + esc(name ? name(x) : x) + '</option>').join('') + '</select>';
+      const tracks = o.tracks && o.tracks[st.city];
+      return '<div style="border:1px solid rgba(94,200,255,.35);border-radius:8px;padding:6px 8px;margin:6px 0">' +
+        '<div class="row"><input id="rfName" maxlength="28" placeholder="Race name" value="' + esc(L ? L.name : ghost.me.name + "'s race") + '" style="flex:1;min-width:0"></div>' +
+        '<div class="row">' + sel('rfMode', o.modes, st.mode, x => MODEN[x] || x) + sel('rfCity', o.cities, st.city) + '</div>' +
+        '<div class="row">' + (tracks && tracks.length ? sel('rfTrack', tracks, st.track) : '<input id="rfTrack" maxlength="32" placeholder="Track (optional)" value="' + esc(st.track) + '" style="flex:1;min-width:0">') +
+        '<span class="dim">laps</span><input id="rfLaps" type="number" min="1" max="10" value="' + st.laps + '" style="width:46px"></div>' +
+        '<div class="row"><label class="dim"><input type="checkbox" id="rfTraffic"' + (st.traffic ? ' checked' : '') + '> traffic</label>' +
+        sel('rfWho', ['all', 'friends', 'crew'], L ? L.who : 'all', x => x === 'all' ? 'anyone can join' : x === 'friends' ? 'my friends only' : 'my crew only') + '</div>' +
+        '<div class="row"><input id="rfPw" maxlength="32" placeholder="Password (optional)" autocomplete="off" style="flex:1;min-width:0"><span class="dim">max</span>' +
+        '<input id="rfMax" type="number" min="2" max="8" value="' + (L ? L.max : 8) + '" style="width:46px"' + (L ? ' disabled' : '') + '></div>' +
+        '<div class="row"><button data-op="' + (L ? 'rsave' : 'rcreate') + '">' + (L ? 'Save' : 'Create') + '</button><button data-op="rmakeoff">Cancel</button></div></div>';
+    }
+    function formVals() {
+      const v = id => { const e = panel.querySelector('#' + id); return e ? (e.type === 'checkbox' ? e.checked : e.value) : undefined; };
+      return { name: v('rfName'), mode: v('rfMode'), city: v('rfCity'), track: v('rfTrack') || '', laps: +v('rfLaps') || 2, traffic: !!v('rfTraffic'),
+               who: v('rfWho'), password: v('rfPw') || '', max: +v('rfMax') || 8 };
+    }
+    function raceClick(op, b) {
+      const lob = (o, a) => say(Object.assign({ t: 'lobby', op: o }, a || {}));
+      if (op === 'rmake') { raceMake = true; renderPanel(); }
+      else if (op === 'rmakeoff') { raceMake = false; renderPanel(); }
+      else if (op === 'rcreate') { lob('create', formVals()); raceMake = false; }
+      else if (op === 'rset') { raceMake = !raceMake; renderPanel(); }
+      else if (op === 'rsave') { const v = formVals(); if (!v.password) delete v.password; delete v.max; lob('settings', v); raceMake = false; }
+      else if (op === 'rjoin') { let pw = ''; if (b.dataset.locked === '1') { pw = prompt('Password for this race:') || ''; if (!pw) return true; } lob('join', { id: b.dataset.id, password: pw }); }
+      else if (op === 'rready') { const me2 = myLobby && myLobby.members.find(x => x.pid === pid); lob('ready', { on: !(me2 && me2.ready) }); }
+      else if (op === 'rstart') lob('start');
+      else if (op === 'rleave') lob('leave');
+      else if (op === 'rcancel') lob('cancel');
+      else if (op === 'rkick') lob('kick', { pid: b.dataset.pid });
+      else return false;
+      return true;
+    }
+    panel.addEventListener('change', e => { if (e.target.id === 'sxHideLocked') { hideLocked = e.target.checked; lsSet('mc3.hidelocked', hideLocked ? '1' : ''); renderPanel(); } });
+
+    // ── Help: send a report / download the log ───────────────────────────────────────────
+    // The report is the F9 snapshot (mc3report: the last 400 log lines go to the host), with the
+    // player's own words and a reference to quote; the log can also be saved as a file.
+    let helpMsg = '';
+    function helpHtml() {
+      return '<h3 class="sec">HELP</h3><div class="dim">Something wrong? Send a report (or press F9 while it happens), or save the log to share it.</div>' +
+        '<div class="row"><input id="sxRep" maxlength="70" placeholder="What happened? (optional)" style="flex:1;min-width:0"></div>' +
+        '<div class="row"><button data-op="hrep">Send a report</button><button data-op="hlog">Download log</button></div>' +
+        (helpMsg ? '<div class="note">' + esc(helpMsg) + '</div>' : '');
+    }
+    function helpClick(op) {
+      if (op === 'hrep') {
+        const words = (panel.querySelector('#sxRep') || {}).value || '';
+        let n = 0; try { n = window.mc3report ? window.mc3report(('panel: ' + words).slice(0, 80)) : 0; } catch (_) {}
+        let ref = ''; try { ref = typeof bootRep !== 'undefined' && bootRep.id ? bootRep.id : ''; } catch (_) {}
+        helpMsg = n ? 'Sent ' + n + ' log lines to the host' + (ref ? '. Your reference: ' + ref : '') + '. Thanks!' : 'Could not send the report.';
+        renderPanel(); return true;
+      }
+      if (op === 'hlog') {
+        let ref = ''; try { ref = typeof bootRep !== 'undefined' && bootRep.id ? bootRep.id : ''; } catch (_) {}
+        const all = window.mc3log || [];
+        const head = ['MC3 Web log', 'saved ' + new Date().toISOString(), 'page ' + location.href.replace(/[?#].*$/, ''), 'browser ' + navigator.userAgent,
+                      'reference ' + (ref || '-'), 'player ' + pid.slice(0, 8), 'lines ' + all.length, ''];
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([head.concat(all.map(String)).join('\n')], { type: 'text/plain' }));
+        a.download = 'mc3-log-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.txt';
+        document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+        helpMsg = 'Saved ' + all.length + ' lines as ' + a.download + '.';
+        renderPanel(); return true;
+      }
+      return false;
+    }
 
     // ── Friends: list, requests, private messages, join, colours ─────────────────────────
     // relay/social.py keeps the list (up to 250), requests and messages for offline friends.
