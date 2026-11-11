@@ -244,6 +244,8 @@
         return;
       }
       if (typing() || e.ctrlKey || e.altKey || e.metaKey) return;
+      const qd = /^(Digit|Numpad)([1-8])$/.exec(e.code);
+      if (qd && !e.repeat && !mapOpen() && !quickKeyTaken(e.code)) { e.preventDefault(); e.stopImmediatePropagation(); quickSend(+qd[2] - 1); return; }
       if (e.code === 'KeyT' && !mapOpen()) { e.preventDefault(); e.stopImmediatePropagation(); openChat(); return; }
       if ((e.code === 'Enter' || e.code === 'NumpadEnter') && !e.repeat && !mapOpen() && inRoam()) { e.preventDefault(); e.stopImmediatePropagation(); openChat(); return; }
       if (e.code === PTT) { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat && S.voice) S.voice.ptt(true); }
@@ -321,6 +323,7 @@
       if (V && V.err) h += '<div class="note err">' + esc(V.err) + '</div>';
       h += '<div class="dim" style="margin-top:6px">' + (TURN.length ? 'TURN relay set.' : 'No TURN relay set: on some networks voice will not connect.') + '</div>';
       h += friendsHtml();
+      h += quickHtml();
       h += cloudHtml();
       h += '<h3 class="sec">CHAT</h3><div class="dim">T (or Enter while driving) to chat. Tab: everyone / crew / nearby.</div>';
       h += '<div class="dim" style="margin-top:6px">' + (roster.size + 1) + ' in room "' + esc(room || '') + '"</div>';
@@ -330,6 +333,8 @@
     panel.addEventListener('click', e => {
       const b = e.target.closest('button'); if (!b) return;
       const op = b.dataset.op;
+      if (op === 'qedit') { quickEdit = !quickEdit; renderPanel(); return; }
+      if (op === 'qreset') { QUICK = QDEF.slice(); lsSet('mc3.quick', ''); renderPanel(); return; }
       if (op === 'pfold' || op === 'punfold') { panelMin = op === 'pfold'; lsSet('mc3.panelmin', panelMin ? '1' : ''); renderPanel(); return; }
       if (cloudClick(op) || friendClick(op, b)) return;
       if (op === 'claim' || op === 'unclaim') say({ t: 'claim', on: op === 'claim' });
@@ -515,6 +520,57 @@
         if (r && p && p.audio.volume > 0.02) h += '<span>🔊 ' + esc((r.crew ? '[' + r.crew + '] ' : '') + r.name) + ' <small style="color:#9aa6b3">' + CHN[ch] + '</small></span>'; }
       if (talkEl._h !== h) { talkEl._h = h; talkEl.innerHTML = h; }
     }
+
+    // ── Quick chat: preset phrases with one key (1-8) or a controller chord ──────────────
+    // Keyboard: 1-8 send phrase 1-8 on the chat channel in use (ALL / CREW / NEAR / a PM),
+    // unless the player bound that key to a game function. Controller, in free-roam: hold
+    // Back (View) -- the phrases show -- and press the d-pad (1-4: up, right, down, left) or
+    // LB / RB (5, 6). While Back is held those buttons don't reach the game (padFilter, called
+    // by the page's controller code). Phrases can be changed in the M panel (mc3.quick).
+    const QDEF = ['Hi!', 'GG', 'Follow me', 'Race me?', 'Wait for me', 'Nice car!', 'Thanks!', 'Sorry!'];
+    let QUICK = (() => { try { const q = JSON.parse(lsGet('mc3.quick') || 'null'); if (Array.isArray(q) && q.length === 8) return q.map((x, i) => String(x || QDEF[i]).slice(0, 60)); } catch (_) {} return QDEF.slice(); })();
+    let quickT = -1e9, quickEdit = false;
+    function quickKeyTaken(code) { try { return typeof KEYS !== 'undefined' && Object.values(KEYS).includes(code); } catch (_) { return false; } }
+    function quickSend(i) {
+      const t = QUICK[i]; if (!t || banned) return;
+      const now = performance.now(); if (now - quickT < 1200) return; quickT = now;   // a held key or a bounce: once
+      // on the channel in use; crew without a crew, or a PM with no one to send to: everyone
+      sendChat(t, (chatCh === 'crew' && !(me && me.crew)) || (chatCh === 'pm' && !pmTo) ? 'room' : chatCh);
+    }
+    const qEl = document.createElement('div');
+    qEl.style.cssText = 'position:fixed;left:50%;bottom:16%;transform:translateX(-50%);z-index:46;pointer-events:none;display:none;' +
+      'background:rgba(6,10,16,.88);border:1px solid rgba(255,157,28,.6);border-radius:10px;padding:8px 12px;font:600 13px Verdana,Geneva,sans-serif;color:#fff;' +
+      'display:none;grid-template-columns:auto auto;gap:4px 18px';
+    document.body.appendChild(qEl);
+    const PADQ = [[12, 0, '⬆'], [15, 1, '➡'], [13, 2, '⬇'], [14, 3, '⬅'], [4, 4, 'LB'], [5, 5, 'RB']];
+    let qHeld = false, qPrev = {};
+    function quickPad() {
+      const p = navigator.getGamepads ? [...navigator.getGamepads()].find(g => g && g.index === 0) : null;
+      const back = !!(p && p.buttons[8] && p.buttons[8].pressed) && (inRoam() || !(typeof running !== 'undefined' && running));
+      if (back !== qHeld) {
+        qHeld = back;
+        if (back) { qEl.innerHTML = PADQ.map(([, i, k]) => '<span style="color:#ffcf7a">' + k + '</span><span>' + esc(QUICK[i]) + '</span>').join(''); qEl.style.display = 'grid'; }
+        else qEl.style.display = 'none';
+      }
+      if (!p) return;
+      for (const [b, i] of PADQ) { const d = !!(p.buttons[b] && p.buttons[b].pressed); if (back && d && !qPrev[b]) quickSend(i); qPrev[b] = d; }
+    }
+    setInterval(quickPad, 33);
+    // the page's controller code asks: what of this pad state may reach the game?
+    S.padFilter = (port, st) => {
+      if (port !== 0 || !qHeld || !st) return st;
+      const o = st.slice(); o[0] &= ~(0x20 | 0x1 | 0x2 | 0x4 | 0x8); o[5] = 0; o[6] = 0; return o;   // BACK, d-pad; RB, LB
+    };
+    S.quick = { get list() { return QUICK; }, send: quickSend };
+    function quickHtml() {
+      let h = '<h3 class="sec">QUICK CHAT</h3><div class="dim">Keys 1-8, or hold Back on a controller + d-pad / LB / RB.</div>';
+      if (!quickEdit) return h + '<div class="dim" style="color:#cfd6de">' + QUICK.map((q, i) => '<b style="color:#ffcf7a">' + (i + 1) + '</b> ' + esc(q)).join(' · ') +
+                                 '</div><div class="row"><button data-op="qedit">Change phrases</button></div>';
+      for (let i = 0; i < 8; i++) h += '<div class="row"><b style="width:14px;color:#ffcf7a">' + (i + 1) + '</b><input data-q="' + i + '" maxlength="60" value="' + esc(QUICK[i]) + '" style="flex:1;min-width:0"></div>';
+      return h + '<div class="row"><button data-op="qedit">Done</button><button data-op="qreset">Back to the defaults</button></div>';
+    }
+    panel.addEventListener('input', e => { const i = e.target.dataset && e.target.dataset.q; if (i == null) return;
+      QUICK[+i] = e.target.value.slice(0, 60) || QDEF[+i]; lsSet('mc3.quick', JSON.stringify(QUICK)); });
 
     // ── Friends: list, requests, private messages, join, colours ─────────────────────────
     // relay/social.py keeps the list (up to 250), requests and messages for offline friends.

@@ -599,6 +599,7 @@
       for (let port = 0; port < 4; port++) {
         const p = pads.find(g => g && g.index === port);
         let s = p ? controllerPad(p) : null;
+        if (s && window.mc3social && mc3social.padFilter) s = mc3social.padFilter(port, s);   // quick chat's Back chord (social.js)
         if (port === 0 && window.mc3menu) {
           const ok = !!(p && (p.buttons[0]?.pressed || p.buttons[9]?.pressed));
           if (!ok) padClaimed = false;
