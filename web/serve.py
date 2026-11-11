@@ -285,9 +285,16 @@ def patched_js(p):
             # that carries on from one is a sequential load, so the next pieces are fetched
             # ahead (2, 4, ... up to 32 = 2 MB), which keeps big loads fast even though the
             # pieces are small (details at the read-ahead below).
+            # mc3try: a piece that hasn't arrived in 20 s is abandoned and asked for again (3
+            # more tries, not after a 404). The game's read waits on it, so one fetch that
+            # never settles (seen through the tunnel?) would otherwise freeze the game for good.
             'var mc3fetch=self.fetch.bind(self),mc3man=null,mc3pend=new Map,mc3last={};'
+            'function mc3try(u,n){var ac=new AbortController(),t=setTimeout(()=>ac.abort(),20000);'
+            'return mc3fetch(u,{signal:ac.signal}).then(x=>{if(!x.ok)throw x;return x.arrayBuffer()})'
+            '.finally(()=>clearTimeout(t)).catch(x=>{if(n<3&&!(x&&x.status==404)){'
+            'console.warn("[DISC] piece retried ("+(n+1)+"): "+u);return mc3try(u,n+1)}throw x})}'
             'function mc3get(u){var p=mc3pend.get(u);if(!p){'
-            'p=mc3fetch(u).then(x=>{if(!x.ok)throw x;return x.arrayBuffer()});'
+            'p=mc3try(u,0);'
             'p.catch(()=>{mc3pend.delete(u)});mc3pend.set(u,p);'
             'if(mc3pend.size>320)mc3pend.delete(mc3pend.keys().next().value)}return p}'
             'async function fetch(url,opt){'
