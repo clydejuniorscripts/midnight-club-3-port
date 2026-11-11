@@ -741,7 +741,7 @@ void sub_00079B40(void)
  * ecx = car + 0x10, vtable 0x416D24 [0x10]), reads the model from [car+0x138] (and +0x20,
  * the variant byte +0xB5) -- and put back right after. Nothing else sees it. */
 extern void sub_0006DFB0_gen(void);
-static uint32_t s_model_mgr, s_model_n, s_model_types[64];
+static uint32_t s_model_mgr, s_model_n, s_model_types[64], s_model_arr, s_model_cnt;
 
 static int model_name_cmp(uint32_t a, uint32_t b)       /* strcmp of two guest C strings */
 {
@@ -758,9 +758,10 @@ static int model_name_cmp(uint32_t a, uint32_t b)       /* strcmp of two guest C
 static void model_list(uint32_t mgr)                    /* the car types, by name */
 {
     uint32_t arr, n, i, j;
-    s_model_mgr = mgr; s_model_n = 0;
+    s_model_mgr = mgr; s_model_n = 0; s_model_arr = 0; s_model_cnt = 0;
     if (!ghost_va_ok(mgr)) return;
     arr = MEM32(mgr + 0x30u); n = MEM16(mgr + 0x34u);
+    s_model_arr = arr; s_model_cnt = n;
     if (!ghost_va_ok(arr) || n > 256) return;
     for (i = 0; i < n && s_model_n < 64; i++) {
         uint32_t ty = MEM32(arr + 4u * i);
@@ -782,7 +783,10 @@ static uint32_t model_for(uint32_t id)
 {
     uint32_t h = id;
     uint32_t mgr = ghost_va_ok(MEM32(0x004CA64Cu)) ? MEM32(MEM32(0x004CA64Cu) + 8u) : 0;
-    if (mgr != s_model_mgr || !s_model_n) model_list(mgr);
+    /* the city can be torn down and rebuilt at the same address (restart, a new vehicle, the
+     * garage): list the types again whenever the manager's type array is not what it was */
+    if (mgr != s_model_mgr || !s_model_n || !ghost_va_ok(mgr) || MEM32(mgr + 0x30u) != s_model_arr
+        || MEM16(mgr + 0x34u) != s_model_cnt) model_list(mgr);
     if (!s_model_n) return 0;
     h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16;
     return s_model_types[h % s_model_n];
@@ -795,6 +799,11 @@ void sub_0006DFB0(void)
     int slot = car_slot_of(veh);
     if (slot >= 0 && s_ghosts.car[slot].age && s_ghosts.cars_same_model)
         want = model_for(s_ghosts.car[slot].id);
+    if (want) {                          /* only a type the city has right now, and a car of its pool */
+        uint32_t mgr = MEM32(MEM32(0x004CA64Cu) + 8u), arr = MEM32(mgr + 0x30u), n = MEM16(mgr + 0x34u), k;
+        if (!car_live(mgr, veh) || !ghost_va_ok(arr) || n > 256) want = 0;
+        else { for (k = 0; k < n && MEM32(arr + 4u * k) != want; k++) ; if (k == n) want = 0; }
+    }
     if (want && want != MEM32(veh + 0x138u)) {
         t138 = MEM32(veh + 0x138u); t20 = MEM32(veh + 0x20u); b5 = MEM8(veh + 0xB5u); c16c = MEM8(veh + 0x16Cu);
         MEM32(veh + 0x138u) = want; MEM32(veh + 0x20u) = want; MEM8(veh + 0xB5u) = 0;
