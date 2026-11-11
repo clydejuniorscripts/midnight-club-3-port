@@ -1653,9 +1653,9 @@
              carOf, get cam() { return camVA ? { va: camVA, m: Array.from(camAt(camVA) || []) } : null; },
              // real cars, stage 1 (minimap_ghosts.inc.c pc_*; table +1156..+1172): realCar(1) builds a
              // car of your own model beside you, realCar(2) hides it; realCar() reads the state
-             realCar(req, side) { const p = table(); if (!p) return null; const u = new Uint32Array(wasmMemory.buffer), f = new Float32Array(wasmMemory.buffer), i = p >>> 2;
+             realCar(req, side, swap, slot) { const p = table(); if (!p) return null; const u = new Uint32Array(wasmMemory.buffer), f = new Float32Array(wasmMemory.buffer), i = p >>> 2;
                if (u[i] < 7) return 'engine without real cars';
-               if (side) f[i + 293] = side; if (req) u[i + 289] = req;
+               if (side) f[i + 293] = side; if (swap != null) u[i + 296] = swap; if (slot != null) u[i + 295] = slot; if (req) u[i + 289] = req;
                return { state: u[i + 290].toString(16), veh: u[i + 291].toString(16), car: u[i + 292].toString(16) }; } };
   })();
 
@@ -1986,6 +1986,63 @@
     // asked for isn't on it. With no ?CAR=, the car is just read: no presses at all.
     const matchCar = (list, w) => { w = w.toLowerCase(); const part = list.filter(n => n.toLowerCase().includes(w));
       return list.find(n => n.toLowerCase() === w) || (part.length === 1 ? part[0] : null); };
+    // ── What Arcade offers this player, for the race lobbies (mc3menu.raceOptions) ──
+    // Arcade's setup screen is the one place the game lists them: its city row and mode row
+    // (left/right). A new profile has San Diego and Cruise / Capture The Flag / Paint; the race
+    // types (Circuit, Ordered, ...) and other cities come with Career progress. On the way
+    // through that screen (Play Online), when this browser hasn't read them in a week, the page
+    // walks the mode row round (back to where it started: Cruise) and the city row, and keeps
+    // what it saw in localStorage 'mc3.raceOptions'. Costs a few seconds, once a week.
+    const RO_KEY = 'mc3.raceOptions', RO_MAXAGE = 7 * 864e5;
+    const RO_DEFAULT = { modes: ['Cruise', 'Capture The Flag', 'Paint'], cities: ['San Diego'] };   // a new profile (seen 2026-11-11)
+    const roGet = () => { try { const o = JSON.parse(localStorage.getItem(RO_KEY) || 'null'); return o && Array.isArray(o.modes) && Array.isArray(o.cities) ? o : null; } catch (_) { return null; } };
+    // modes as the lobby names them: ids for the three it knows (social.js), the game's own name otherwise
+    const MODE_ID = { 'cruise': 'cruise', 'capture the flag': 'ctf', 'paint': 'paint' };
+    const modeId = n => MODE_ID[String(n).toLowerCase()] || n;
+    function raceOptions() {
+      const o = roGet() || RO_DEFAULT;
+      return { modes: o.modes.map(modeId), cities: o.cities.slice(), tracks: {}, measured: o !== RO_DEFAULT, at: o.at || 0 };
+    }
+    async function cursorTo(index) {
+      for (let i = 0; i < 12; i++) {
+        const c = movieVar('currentselection'); if (c === index) return true;
+        if (c === null) { await sl(300); continue; }
+        await (c < index ? mc3h.down() : mc3h.up()); await sl(250);
+      }
+      return movieVar('currentselection') === index;
+    }
+    // right once on a row, pressing again until it changes or limitMs passes; the new text or ''
+    async function stepRow(va, limitMs) {
+      const before = recText(mem(), va), t0 = vnow();
+      while (vnow() - t0 < limitMs) {
+        await mc3h.right();
+        for (let k = 0; k < 4; k++) { const t = recText(mem(), va); if (t !== before) return t; await sl(100); }
+      }
+      return '';
+    }
+    async function walkRow(va, index, limitMs) {   // every value of a row, in order, ending where it began
+      if (!(await cursorTo(index))) return null;
+      const first = recText(mem(), va), list = [first];
+      for (let i = 0; i < 20; i++) {
+        const t = await stepRow(va, limitMs); if (!t) break;           // nothing more (or a one-value row)
+        if (t === first) return list;
+        list.push(t);
+      }
+      // stopped early: put the row back on its first value
+      for (let i = 0; i < list.length + 2 && recText(mem(), va) !== first; i++) if (!(await stepRow(va, limitMs))) break;
+      return recText(mem(), va) === first ? list : null;
+    }
+    async function readRaceOptions(row) {
+      const o = roGet(); if (o && Date.now() - (o.at || 0) < RO_MAXAGE) return;
+      const t0 = vnow(), cityVa = row.va - REC * row.index, modeVa = cityVa + REC;
+      const modes = await walkRow(modeVa, 1, 6000);
+      const cities = modes ? await walkRow(cityVa, 0, 3000) : null;
+      await cursorTo(0);
+      if (!modes || !cities) { log('[RACE] could not read the Arcade options (mode row ' + (modes ? 'ok' : 'failed') + ')'); return; }
+      try { localStorage.setItem(RO_KEY, JSON.stringify({ modes, cities, at: Date.now() })); } catch (_) {}
+      log('[RACE] Arcade offers modes ' + modes.join(', ') + '; cities ' + cities.join(', ') + ' (read in ' + Math.round((vnow() - t0) / 100) / 10 + ' s)');
+    }
+
     async function pickCar(row) {
       const t0 = vnow(), had = carName(row.text());
       const done = () => {
@@ -2059,6 +2116,7 @@
             await sl(100);
           }
           if (row) { log('[CAR] Arcade screen up ' + Math.round((vnow() - (st.tGo || 0)) / 100) / 10 + ' s after Play Online (car row found in the ' + how + (how === 'whole heap' ? ' at ' + row.va.toString(16) : '') + ')');
+                     try { await readRaceOptions(row); } catch (e) { log('[RACE] ' + (e && e.message || e)); }
                      try { await pickCar(row); } catch (e) { log('[CAR] ' + (e && e.message || e)); } }
           else log('[CAR] no car row on the Arcade screen after ' + Math.round((vnow() - t1) / 1000) + ' s (' + full + ' whole-heap looks, slowest look ' + Math.round(scanMs) + ' ms): going on with the car it had');
         }
@@ -2259,7 +2317,8 @@
       if (entered) startOnline();
     }, 125);
     return { st, scan, startOnline, goOnline, claim, cursor, left, join, joinShow, joinHide, carRow, pickCar, movieVar,
-             get cars() { return st.cars || []; } };   // the cars Arcade offered (names, in menu order)
+             get cars() { return st.cars || []; },     // the cars Arcade offered (names, in menu order)
+             raceOptions };                          // {modes, cities, tracks, measured}: what this player's Arcade offers
   })();
 
   // ── Who the player is, from the site: ?NAME=, ?FLAG= (ISO 3166 two letters), ?CREW= ──
