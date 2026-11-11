@@ -370,6 +370,26 @@
     await Promise.all(Array.from({ length: 10 }, one));
     mc3boot.st.preEnded = true;            // every piece was tried: the bar must not wait on a failed one
     log('[BOOT] pre-downloaded ' + Math.round(got / 1e6) + ' MB of game data');
+    // Then, quietly (4 at a time, while the game boots and sits in its menus): the pieces read
+    // from the main menu on through Play Online -- Arcade's screen, the car, the city
+    // (serve.py /online-profile.json, recorded the same way). Arcade's screen took 6-11 s to
+    // come up streaming them one by one.
+    try {
+      const r = await fetch('online-profile.json', { cache: 'no-store' }); if (!r.ok) return;
+      const op = await r.json(); if (!op || op.v !== prof.v || !op.chunks || !op.chunks.length) return;
+      const seen = new Set(prof.chunks.map(c => c[0] + '#' + c[1]));
+      const todo = op.chunks.filter(c => !seen.has(c[0] + '#' + c[1]));
+      let k = 0, got2 = 0;
+      const two = async () => {
+        while (k < todo.length) {
+          const [p, i] = todo[k++];
+          const enc = new URL('/game/' + p, location.origin).pathname.replace(/^\/game\//, '');
+          try { const r2 = await fetch('/gc/' + prof.v + '/' + i + '/' + enc + '.bin'); if (r2.ok) got2 += (await r2.arrayBuffer()).byteLength; } catch (_) {}
+        }
+      };
+      await Promise.all(Array.from({ length: 4 }, two));
+      log('[BOOT] pre-downloaded ' + Math.round(got2 / 1e6) + ' MB more for Play Online (' + todo.length + ' pieces)');
+    } catch (_) {}
   });
   window.Module = {
     locateFile: (path, prefix) => (engineWasm && path.endsWith('.wasm')) ? engineWasm : (prefix || '') + path,

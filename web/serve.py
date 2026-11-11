@@ -210,6 +210,7 @@ async def gc_chunk(request):
 # to its menu on http://localhost, /dev/profile?save=1). The page downloads them in
 # parallel while the engine starts, so the game finds them already in the browser's cache.
 PROFILE = repo / "web" / "boot-profile.json"
+ONLINE_PROFILE = repo / "web" / "online-profile.json"
 async def dev_profile(request):
     local_only(request)
     if "reset" in request.query:
@@ -218,7 +219,10 @@ async def dev_profile(request):
     chunks = [[p, i] for (p, i) in _asked]
     out = {"chunks": chunks, "bytes": sum(min(CHUNK, files[p] - i * CHUNK) for p, i in chunks)}
     if "save" in request.query:
-        PROFILE.write_text(json.dumps(out))
+        # save=online: the second profile, recorded from the main menu through Play Online into
+        # free-roam (Arcade's screen, the city): the page fetches it in the background after the
+        # boot profile (index.html), so joining reads from the browser's cache too
+        (ONLINE_PROFILE if request.query.get("save") == "online" else PROFILE).write_text(json.dumps(out))
     return web.json_response({"pieces": len(chunks), "bytes": out["bytes"], "saved": "save" in request.query,
                               **({"chunks": chunks} if "list" in request.query else {})})
 
@@ -263,7 +267,7 @@ async def dev_boots(request):
 async def boot_profile(request):
     v, files = disc_info()
     try:
-        prof = json.loads(PROFILE.read_text())
+        prof = json.loads((ONLINE_PROFILE if request.path == "/online-profile.json" else PROFILE).read_text())
     except (OSError, ValueError):
         prof = {"chunks": [], "bytes": 0}
     # only pieces this disc really has; the version tells the page which URLs to ask for
@@ -458,6 +462,7 @@ app.router.add_post("/cars", cars_post)
 app.router.add_get("/gc/{v:[0-9a-f]+}/manifest.bin", gc_manifest)
 app.router.add_get("/gc/{v:[0-9a-f]+}/{idx:[0-9]+}/{path:.+}", gc_chunk)
 app.router.add_get("/boot-profile.json", boot_profile)
+app.router.add_get("/online-profile.json", boot_profile)
 app.router.add_get("/dev/profile", dev_profile)
 app.router.add_get("/dev/requests", dev_requests)
 app.router.add_post("/boot-log", boot_log)
