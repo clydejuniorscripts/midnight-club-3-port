@@ -346,20 +346,21 @@
       cloudAfterRender();
       applyFolds();
     }
-    // every section folds: click its heading (owner, 2026-11-12); remembered in mc3.folds
-    let folds = new Set((lsGet('mc3.folds') || '').split('|').filter(Boolean));
+    // every section folds: click its heading (owner, 2026-11-12). They start folded ("autocollapse
+    // those items in M menu"): the ones a player opens are remembered in mc3.opened
+    let opened = new Set((lsGet('mc3.opened') || '').split('|').filter(Boolean));
     const foldKey = h3 => (h3.firstChild && h3.firstChild.nodeType === 3 ? h3.firstChild.nodeValue : h3.textContent).trim();
     function applyFolds() {
       for (const h3 of panel.querySelectorAll(':scope > h3')) {
-        const k = foldKey(h3), shut = folds.has(k);
+        const k = foldKey(h3), shut = !opened.has(k);
         h3.dataset.fold = k; h3.classList.toggle('shut', shut); h3.title = shut ? 'Show this section' : 'Hide this section';
         for (let n = h3.nextElementSibling; n && n.tagName !== 'H3'; n = n.nextElementSibling) n.style.display = shut ? 'none' : '';
       }
     }
     panel.addEventListener('click', e => {
       const f = e.target.closest('h3[data-fold]');
-      if (f && f.parentNode === panel) { const k = f.dataset.fold; if (folds.has(k)) folds.delete(k); else folds.add(k);
-        lsSet('mc3.folds', [...folds].join('|')); applyFolds(); }
+      if (f && f.parentNode === panel) { const k = f.dataset.fold; if (opened.has(k)) opened.delete(k); else opened.add(k);
+        lsSet('mc3.opened', [...opened].join('|')); applyFolds(); }
     });
     panel.addEventListener('click', e => {
       const b = e.target.closest('button'); if (!b) return;
