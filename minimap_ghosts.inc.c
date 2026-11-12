@@ -152,7 +152,14 @@ static struct mc3_ghost_table {
     uint32_t self_car;      /* +5184 the local player's car object (VEH+0xC): the page reads the name of the
                              *       model it is drawn with ([[car+0x18]+0xC]) -- the setup record's name can be
                              *       another car's after the load */
-} s_ghosts = { .version = 8, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
+    /* -- version 9: the career map's places on the minimap (garage, movers, tournaments) -- */
+    uint32_t pl_n;          /* +5188 the page: places in use (0..16) */
+    struct mc3_place { float x, z; uint32_t color, kind; } pl[16];   /* +5192 the page: world x z, colour
+                             *       0xRRGGBBAA, kind (1 garage, 2 movers, 3 tournament; 0 = off) */
+    float    pl_scale;      /* +5448 the page: a place's star size, x the racers' arrow scale (0 = 1.1) */
+    float    pl_range;      /* +5452 the page: places further than this from the car are not drawn (0 = all) */
+    uint32_t pl_drawn;      /* +5456 places drawn (count, diagnosis) */
+} s_ghosts = { .version = 9, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
 
 EMSCRIPTEN_KEEPALIVE void *web_ghost_table(void) { return &s_ghosts; }
@@ -187,6 +194,24 @@ static uint32_t ghost_colour(uint32_t params, uint32_t k)
     return at;
 }
 static float ghost_u2f(uint32_t u) { union { float f; uint32_t u; } v; v.u = u; return v.f; }
+/* the places' colours: 16 x 16 bytes of guest memory, as ghost_colour's (per HUD tunables block) */
+static uint32_t s_plcol, s_plcol_params;
+static uint32_t place_colour(uint32_t params, uint32_t k, uint32_t c)
+{
+    uint32_t at;
+    if (params != s_plcol_params) {
+        uint32_t esp0 = g_esp, eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
+        PUSH32(g_esp, 16u * 16u); PUSH32(g_esp, 0x0029D0CBu);
+        sub_00198790();
+        s_plcol = g_eax; s_plcol_params = params;
+        g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
+    }
+    if (!s_plcol || (s_plcol & 3u) || k >= 16u) return 0;
+    at = s_plcol + 16u * k;
+    MEMF(at) = (float)((c >> 24) & 0xFFu) / 255.0f; MEMF(at + 4u) = (float)((c >> 16) & 0xFFu) / 255.0f;
+    MEMF(at + 8u) = (float)((c >> 8) & 0xFFu) / 255.0f; MEMF(at + 12u) = (float)(c & 0xFFu) / 255.0f;
+    return at;
+}
 /* guest RAM (the title's heap) or a thread's stack: somewhere a matrix can be */
 static int ghost_va_ok(uint32_t va)
 {
@@ -311,6 +336,33 @@ void sub_000B0A50(void)
                     if (!gh.on || !isfinite(gh.x) || !isfinite(gh.z) || !isfinite(gh.fx) || !isfinite(gh.fz))
                         continue;
                     ghost_arrow(map, mtx, ghost_colour(params, k), params + 0x90u, ghost_f2u(scale), &gh);
+                }
+            }
+            /* the places (version 9): a six-pointed star each -- two arrows, one pointing north and one
+             * south, in the place's colour -- so they don't look like a player; drawn after the players'
+             * arrows (right after the game's own arrow, where the colours come out right) */
+            if (params && s_ghosts.pl_n) {
+                uint32_t n = s_ghosts.pl_n, k;
+                float scale = MEMF(params + 0xC0u), mul = s_ghosts.pl_scale, rng = s_ghosts.pl_range;
+                float px = s_ghosts.self[0], pz = s_ghosts.self[2];
+                if (!(scale > 0.0f) || !isfinite(scale)) scale = 10.0f;
+                if (!(mul > 0.0f) || !isfinite(mul)) mul = 1.1f;
+                if (n > 16u) n = 16u;
+                for (k = 0; k < n; k++) {
+                    struct mc3_place pl = s_ghosts.pl[k];
+                    struct mc3_ghost gh;
+                    uint32_t col;
+                    if (!pl.kind || !isfinite(pl.x) || !isfinite(pl.z)) continue;
+                    if (rng > 0.0f && (pl.x - px) * (pl.x - px) + (pl.z - pz) * (pl.z - pz) > rng * rng) continue;
+                    col = place_colour(params, k, pl.color);
+                    if (!col) col = params + 0x30u;
+                    gh.x = pl.x; gh.y = s_ghosts.self[1]; gh.z = pl.z; gh.on = 1u;
+                    gh.fx = 0.0f; gh.fz = 1.0f;
+                    ghost_arrow(map, mtx, col, params + 0x90u, ghost_f2u(scale * mul), &gh);
+                    gh.fz = -1.0f;
+                    ghost_arrow(map, mtx, col, params + 0x90u, ghost_f2u(scale * mul), &gh);
+                    s_ghosts.drawn -= 2u;                    /* drawn counts players' arrows */
+                    s_ghosts.pl_drawn++;
                 }
             }
         }

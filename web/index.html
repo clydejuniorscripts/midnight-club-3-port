@@ -87,6 +87,15 @@
   @media (prefers-reduced-motion: reduce) { #joining .bar i { animation:none; } }
   #joining .note { margin-top:12px; min-height:2.8em; text-align:center; color:var(--dim); font-size:13px; }
   #joining.fail .bar i { background:#b4432f; animation:none; }
+  /* Play Online shows the game's own screens (owner, 2026-11-12: "i rather them see that than
+     black screen with loading bar"): the card is a strip at the top over the menus being driven. */
+  #joining.slim { inset:auto; top:14px; left:50%; transform:translateX(-50%); background:rgba(8,8,10,.86);
+                  border:1px solid #2c2c31; border-radius:10px; padding:9px 14px 11px; pointer-events:none; }
+  #joining.slim .card { width:min(360px, calc(100vw - 64px)); }
+  #joining.slim .title, #joining.slim .note { display:none; }
+  #joining.slim .row { font-size:13px; margin-bottom:7px; }
+  #joining.slim .bar { height:5px; }
+  #joining.slim.fail .note { display:block; margin-top:8px; min-height:0; }
   #keys { max-width:1280px; margin:0 auto; width:100%; color:var(--dim); font-size:13px; }
   #log { max-width:1280px; margin:0 auto; width:100%; height:240px; overflow:auto; background:var(--panel);
          color:#cfcac0; font:12px/1.35 ui-monospace,Consolas,monospace; padding:8px; box-sizing:border-box;
@@ -117,7 +126,7 @@
     <div id="joining" role="status" aria-live="polite">
       <div class="card">
         <div class="title">MIDNIGHT CLUB 3<span>PLAY ONLINE</span></div>
-        <div class="row"><span id="joinphase">Joining online…</span><b>San Diego</b></div>
+        <div class="row"><span id="joinphase">Joining online…</span><b id="joincity">San Diego</b></div>
         <div class="bar"><i></i></div>
         <div class="note" id="joinnote">Getting you into free-roam with everyone online.</div>
       </div>
@@ -430,8 +439,9 @@
           if (mm.st.mainBuilt > 0) { finish('menu'); return; }
         } else {
           if (m === 3) { finish('menu'); return; }
-          if (st.flips >= 10 && !el.classList.contains('slim')) { el.classList.add('slim'); mark('frames'); }
         }
+        // the game's own screens show once it draws (Play Online too: owner, 2026-11-12)
+        if (st.flips >= 10 && !el.classList.contains('slim') && (!(mm && mm.st.autoBoot) || ONLINE_ONE_BAR)) { el.classList.add('slim'); mark('frames'); }
         if (m === 3) mark('front');
         // Done as far as downloading goes: the game is on screen and everything it needs
         // for the menu is here. From this point the picture itself shows it is alive, and a
@@ -778,7 +788,7 @@
     let muted = null;
     setInterval(() => {
       const joining = !!document.querySelector('#joining.on'), booting = onlineLaunch && !!document.querySelector('#boot.on');
-      const m = joining || booting;
+      const m = joining || booting || !!(window.mc3preload && !window.mc3preload.released);   // preloaded: silent until Play Online
       if (m !== muted) { muted = m; gain.gain.setTargetAtTime(m ? 0 : 1, ctx.currentTime, m ? 0.02 : 0.25); log('[SOUND] ' + (m ? 'muted while joining online' : 'on')); }
     }, 200);
     window.mc3audio = ctx;
@@ -1364,16 +1374,36 @@
     //    StartBeaconPosition in tune/race/sd/<type>/<level>/<race>.rinf.
     // (Same frame as the page: Arcade Cruise's own start beacon on the disc, 399.09 / -32.03,
     // is the spawn the page measured.)
-    const PLACES = [
-      { k: 'garage', x: 379.56, z: -96.32, name: 'GARAGE' },
-      { k: 'movers', x: 76.0, z: 419.0, name: 'MOVERS' },
-      { k: 'tourn', x: 267.59, z: 98.30, name: 'AutoX Tournament' },        // sd_autox_easy_downtown_race01
-      { k: 'tourn', x: 255.37, z: -297.10, name: 'Compound Tournament' },   // sd_ordered_easy_compound_race01
-      { k: 'tourn', x: 104.55, z: -724.69, name: 'Balboa Tournament' },     // sd_ordered_hard_balboa_race02
-      { k: 'tourn', x: 574.88, z: 949.98, name: 'DUB Tournament' },         // sd_ordered_hard_citytour_race01
-    ];
+    // Atlanta and Detroit: the same files (atlanta_/detroit_garagePos, moverPos; tournament.atl*/det*).
+    // The game's own minimap shows them for the city being driven (engine table v9, engineSync);
+    // the M map only has San Diego's image so far. The city: mc3ghost.setCity('sd'|'atlanta'|'detroit').
+    const PLACES_BY_CITY = {
+      sd: [
+        { k: 'garage', x: 379.56, z: -96.32, name: 'GARAGE' },
+        { k: 'movers', x: 76.0, z: 419.0, name: 'MOVERS' },
+        { k: 'tourn', x: 267.59, z: 98.30, name: 'AutoX Tournament' },        // sd_autox_easy_downtown_race01
+        { k: 'tourn', x: 255.37, z: -297.10, name: 'Compound Tournament' },   // sd_ordered_easy_compound_race01
+        { k: 'tourn', x: 104.55, z: -724.69, name: 'Balboa Tournament' },     // sd_ordered_hard_balboa_race02
+        { k: 'tourn', x: 574.88, z: 949.98, name: 'DUB Tournament' },         // sd_ordered_hard_citytour_race01
+      ],
+      atlanta: [
+        { k: 'garage', x: 329.30, z: 131.90, name: 'GARAGE' },
+        { k: 'movers', x: -780.0, z: -147.0, name: 'MOVERS' },
+        { k: 'tourn', x: -76.42, z: 421.47, name: 'DUB Tournament 1' },       // atl_ordered_easy_welcome_race01
+        { k: 'tourn', x: -156.75, z: -232.60, name: 'DUB Tournament 2' },     // atl_autox_hard_downtown_race01
+      ],
+      detroit: [
+        { k: 'garage', x: -157.20, z: -83.22, name: 'GARAGE' },
+        { k: 'movers', x: -1274.40, z: -334.82, name: 'MOVERS' },
+        { k: 'tourn', x: -483.77, z: -59.11, name: 'AutoX Tournament' },      // dt_autox_med_theprojects_race01
+        { k: 'tourn', x: -1340.13, z: 370.47, name: 'Muscle Tournament' },    // dt_drag_easy_riverrougedrag_race01
+      ],
+    };
+    let placeCity = 'sd';
+    const PLACES = PLACES_BY_CITY.sd;
+    const PLACE_KIND = { garage: 1, movers: 2, tourn: 3 }, PLACE_RGBA = { garage: 0xa65cffff, movers: 0x2f8fe8ff, tourn: 0xe8b52fff };
     const PLACE_STYLE = {
-      garage: { fill: '#2fbf5a', label: 'Garage', note: 'car dealer, parts, wheels, paint: all inside' },
+      garage: { fill: '#a65cff', label: 'Garage', note: 'car dealer, parts, wheels, paint: all inside' },
       movers: { fill: '#2f8fe8', label: 'Movers', note: 'move to another city (career)' },
       tourn: { fill: '#e8b52f', label: 'Tournament', note: 'start of a career tournament' },
     };
@@ -1408,7 +1438,7 @@
     let legendRows = [];
     function drawPlaces(c, S) {
       c.textAlign = 'center'; c.textBaseline = 'alphabetic';
-      for (const p of PLACES) {
+      for (const p of (placeCity === 'sd' ? PLACES : [])) {   // the M map's image is San Diego
         if (placesOff.has(p.k)) continue;
         const [u, v] = uv(p.x, p.z), px = u * S, py = v * S, big = p.k !== 'tourn';
         placeIcon(c, p.k, px, py, big ? 15 : 11);
@@ -1539,6 +1569,17 @@
         n++;
       }
       u[i + 17] = n;
+      // the places on the game's own minimap (table v9 +5188): online free roam, the kinds the
+      // legend shows (click a row of the M map's legend to hide one)
+      if (u[i] >= 9) {
+        const L = online ? (PLACES_BY_CITY[placeCity] || []).filter(q => !placesOff.has(q.k)) : [];
+        const b9 = (p + 5188) >>> 2;
+        for (let k = 0; k < L.length && k < 16; k++) {
+          const q = L[k], g = b9 + 1 + k * 4;
+          f[g] = q.x; f[g + 1] = q.z; u[g + 2] = PLACE_RGBA[q.k] >>> 0; u[g + 3] = PLACE_KIND[q.k];
+        }
+        u[b9] = Math.min(L.length, 16);
+      }
       // crowd limit (table v6 +1176 car_max): cars for other players by the game's frame rate --
       // under 18 fps 4, under 25 fps 6, else 8 -- from the renderer's frame count over ~3 s, so a
       // moment's hitch doesn't change it
@@ -1945,7 +1986,7 @@
       // The car hunt (it drives the car for a few seconds) is only for an engine without the
       // minimap hook; with it the game tells us where the player is.
       if (roam && !wasRoam && !carVA && !table()) calibrate(); if (!roam) { carVA = 0; prev = null; rawPos = null; } wasRoam = roam; }, 1500);
-    return { others, calibrate, cal, w2c, uv, toggleMap, places: PLACES, tagCam, tagText,
+    return { others, calibrate, cal, w2c, uv, toggleMap, places: PLACES, placesByCity: PLACES_BY_CITY, setCity: c => { if (PLACES_BY_CITY[c]) placeCity = c; return placeCity; }, tagCam, tagText,
              setFlag(cc) { myFlag = asFlag(cc); fflag.value = myFlag; lsSet('mc3.flag', myFlag); showFlag(); },
              setCrew(c) { myCrew = asCrew(c); fcrew.value = myCrew; lsSet('mc3.crew', myCrew); },
              get me() { return { name: myName, cc: myFlag, crew: myCrew, car: myCar }; },
@@ -2176,7 +2217,8 @@
     function joinShow(boot) {
       if (join.on) return;
       join.on = true; join.t0 = vnow(); join.t0Load = 0; join.boot = !!boot; join.seq = null;
-      jEl.classList.remove('gone', 'fail'); jEl.classList.add('on'); jEl.classList.toggle('under', !!boot);
+      jEl.classList.remove('gone', 'fail'); jEl.classList.add('on', 'slim'); jEl.classList.toggle('under', !!boot);
+      const jc = document.getElementById('joincity'); if (jc) jc.textContent = CITIES[cityWant()].name;
       joinSay('Joining online…', 'Getting you into free-roam with everyone online.', 6);
       clearInterval(join.iv); join.iv = setInterval(joinTick, 250);
     }
@@ -2206,9 +2248,9 @@
         const e = window.mc3ghost && mc3ghost.engine;
         if (e) { live = !!e.live; if (join.seq != null && e.selfSeq !== join.seq && m === 0) live = true; join.seq = e.selfSeq; }
       } catch (_) {}
-      if (live && m === 0) { reportCar(); joinHide('driving'); return; }
+      if (live && m === 0) { reportCar(); reportCity(); joinHide('driving'); return; }
       if (m === 0 && !st.busy) {
-        if (!join.t0Load) { join.t0Load = now; joinSay('Loading San Diego…', 'The city is loading — you will spawn in free-roam.'); }
+        if (!join.t0Load) { join.t0Load = now; joinSay('Loading ' + CITIES[cityWant()].name + '…', 'The city is loading — you will spawn in free-roam.'); }
         // eases from 40% toward 97% while the city loads (no measure of it exists)
         jFill.style.width = jPct(40 + 57 * (1 - Math.exp(-(now - join.t0Load) / 12000)));
         if (now - join.t0Load > (slow ? 240000 : 90000)) joinHide('mode 0 for ' + Math.round((now - join.t0Load) / 1000) + ' s');
@@ -2256,7 +2298,41 @@
     }
     // The Arcade path doesn't go through that race start: the race data [0x507B24] (+4 time of day,
     // +8 weather) is also written straight, before each A on the way to free-roam.
+    // ── The city for Play Online (owner, 2026-11-12: "let them pick from the 3 maps") ──
+    // Arcade's city row only lists the cities the profile has unlocked (a new profile: San
+    // Diego), so the page doesn't walk it: the race data [0x507B24] and the Arcade setup
+    // [0x507B20] it is copied from hold the city as an index at +0 into the game's city table
+    // [0x518904] (0x50 a city: sd, atlanta, detroit, vegas, dlc1-3; sub_00243080 looks a name up
+    // there), next to time of day +4 and weather +8 that skyWrite already writes. The index is
+    // written with them, before each A and every 100 ms through the load. Chosen with ?CITY=
+    // (sd | atlanta | detroit, or 0-2), or the site's go message; remembered in this browser.
+    // mc3menu.st.city / st.cityId: the city the game really loaded, once driving.
+    const CITIES = [{ id: 'sd', name: 'San Diego' }, { id: 'atlanta', name: 'Atlanta' }, { id: 'detroit', name: 'Detroit' }];
+    const cityIndex = v => { v = String(v == null ? '' : v).trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (/^[0-2]$/.test(v)) return +v; if (v === 'sandiego' || v === 'sd') return 0; if (v === 'atlanta' || v === 'atl') return 1; if (v === 'detroit' || v === 'det') return 2; return -1; };
+    function setCity(v) { const i = cityIndex(v); if (i < 0) return false; st.cityWant = i; try { localStorage.setItem('mc3.city', CITIES[i].id); } catch (_) {} return true; }
+    function cityWant() {
+      if (st.cityWant == null) { let s = null; try { s = localStorage.getItem('mc3.city'); } catch (_) {} const i = cityIndex(s); st.cityWant = i < 0 ? 0 : i; }
+      return st.cityWant;
+    }
+    setCity(new URLSearchParams(location.search).get('CITY'));
+    function cityWrite() {
+      try { const m = mem(), want = cityWant();
+            for (const g of [0x507B24, 0x507B20]) {
+              const md = m.u32[(m.base + g) >>> 2] >>> 0;
+              if (md < 0x80000000 || md >= 0x88000000) continue;
+              if (m.u32[(m.base + md) >>> 2] !== want) m.u32[(m.base + md) >>> 2] = want;
+            } } catch (_) {}
+    }
+    function reportCity() {
+      let i = -1; try { const m = mem(), md = m.u32[(m.base + 0x507B24) >>> 2] >>> 0; if (md >= 0x80000000 && md < 0x88000000) i = m.u32[(m.base + md) >>> 2]; } catch (_) {}
+      const c = CITIES[i] || null;
+      st.city = c ? c.name : ''; st.cityId = c ? c.id : '';
+      try { if (c && window.mc3ghost && mc3ghost.setCity) mc3ghost.setCity(c.id); } catch (_) {}
+      log('[CITY] driving in ' + (c ? c.name : 'city #' + i) + (i !== cityWant() ? ' (asked for ' + CITIES[cityWant()].name + ')' : ''));
+    }
     function skyWrite() {
+      if (st.online) cityWrite();
       if (!st.sky) return;
       try { const m = mem();
             for (const g of [0x507B24, 0x507B20]) {                 // the race data and the Arcade setup it is copied from
@@ -2271,7 +2347,7 @@
       skyOverride(true);
       clearInterval(st.skyIv); st.skyIv = setInterval(skyWrite, 100);   // through the menu and the load: the game sets its own on the way
       joinShow();
-      log('[PLAY] Play Online chosen: starting shared free-roam (San Diego)');
+      log('[PLAY] Play Online chosen: starting shared free-roam (' + CITIES[cityWant()].name + ')');
       try {
         if (!mc3net.room) mc3net.join(new URLSearchParams(location.search).get('ROOM') || 'mc3');
         let c = -1;                // (the cursor is found within ~1.2 s of the menu; a press made
@@ -2332,7 +2408,7 @@
     }
 
     // ── Arcade's car row ──
-    const CAR_WANT = (new URLSearchParams(location.search).get('CAR') || '').trim();
+    let CAR_WANT = (new URLSearchParams(location.search).get('CAR') || '').trim();   // (a preloaded game gets it with "go")
     const carName = s => String(s).replace(/^P\d\s+[^:]*:\s*/, '').trim();       // "P1 Stock: Golf R32" -> "Golf R32"
     function recText(m, va) {                       // a label record's text (65 UTF-16 chars max)
       let s = ''; for (let k = 0; k < 65; k++) { const c = m.u8[m.base + va + 2 * k] | (m.u8[m.base + va + 2 * k + 1] << 8); if (!c) break; s += String.fromCharCode(c); }
@@ -2829,7 +2905,39 @@
     // ?PLAY_ONLINE=1: from the main menu straight on to Arcade > Cruise, the same drive as the
     // in-game Play Online (goOnline: Arcade is row 1, so the Xbox Live screen never shows),
     // with st.online set (the engine empties the streets) and the relay room joined.
+    // ── Preloaded from the site (?PRELOAD=1, in the site's own page, behind it) ──
+    // The site starts this page as soon as the player has a username, so the game's own start
+    // (20-40 s of legal screen, title, profile, menu) happens while they are still on the site.
+    // It boots to the main menu, silent, and waits there; the site's Play Online then sends
+    // {mc3:'go', name, flag, crew, car} and brings this frame to the front. (owner, 2026-11-12:
+    // "make the play online load san diego instantly")
+    const PRELOAD = new URLSearchParams(location.search).get('PRELOAD') === '1' && window.parent !== window;
+    const preload = window.mc3preload = { on: PRELOAD, released: !PRELOAD, atMenu: false };
+    const SITE_ORIGINS = ['https://dubedition.xyz', 'https://www.dubedition.xyz', 'http://localhost:8088', 'http://127.0.0.1:8088'];
+    const toSite = m => { try { if (PRELOAD) parent.postMessage(Object.assign({ mc3: 'state' }, m), '*'); } catch (_) {} };
+    if (PRELOAD) {
+      addEventListener('message', e => {
+        if (!SITE_ORIGINS.includes(e.origin) || !e.data || e.data.mc3 !== 'go' || preload.released) return;
+        const d = e.data, g = window.mc3ghost;
+        try { if (g) { if (d.name) g.setName(String(d.name)); if (d.flag != null) g.setFlag(String(d.flag)); if (d.crew != null) g.setCrew(String(d.crew)); } } catch (_) {}
+        if (d.car != null) CAR_WANT = String(d.car).trim();
+        if (d.city != null) setCity(d.city);
+        preload.released = true; preload.tGo = vnow();
+        log('[PLAY] preloaded game: Play Online pressed on the site' + (preload.atMenu ? ' (was waiting at the main menu)' : ' (still starting)'));
+        try { window.focus(); document.getElementById('canvas').focus(); } catch (_) {}
+        if (preload.atMenu) { preload.atMenu = false; playOnlineBoot(); }
+      });
+      log('[PLAY] preloading behind the site: booting to the main menu, silent, until Play Online');
+      toSite({ phase: 'booting' });
+    }
     function playOnlineBoot() {
+      if (!preload.released) {                      // preloaded and not wanted yet: wait at the main menu
+        preload.atMenu = st.mainBuilt > 0; join.boot = true;
+        log('[PLAY] preloaded: ' + (preload.atMenu ? 'waiting at the main menu for Play Online' : 'no main menu yet'));
+        toSite({ phase: preload.atMenu ? 'ready' : 'stalled' });
+        if (preload.atMenu) return;
+        preload.released = true;                     // no menu: carry on as an ordinary launch would
+      }
       st.playOnline = false;
       join.boot = false; join.t0 = vnow(); jEl.classList.remove('under');
       if (st.mainBuilt > 0) { log('[PLAY] ?PLAY_ONLINE=1: going straight to free-roam'); goOnline(); }
@@ -2842,7 +2950,7 @@
     async function startOnline() {
       if (st.busy) return; st.busy = true; st.entered++; st.online = true;
       joinShow();
-      log('[PLAY] Play Online chosen in the game menu: starting shared free-roam (San Diego)');
+      log('[PLAY] Play Online chosen in the game menu: starting shared free-roam (' + CITIES[cityWant()].name + ')');
       try {
         if (!mc3net.room) mc3net.join(new URLSearchParams(location.search).get('ROOM') || 'mc3');
         const built = st.mainBuilt;
@@ -2933,6 +3041,7 @@
     }
     return { st, scan, startOnline, goOnline, claim, cursor, left, join, joinShow, joinHide, carRow, pickCar, movieVar, labelDump, markFresh, carClass,
              raceStart,     // sameCourse: true only on an engine with the seed hook (race_seed.inc.c); else each player's own course
+             setCity, get cities() { return CITIES.map(c => c.name); },   // Play Online's city: setCity('atlanta'); st.city once driving
              get cars() { return st.cars || []; },     // the cars Arcade offered (names, in menu order)
              raceOptions };                          // {modes, cities, tracks, measured}: what this player's Arcade offers
   })();
