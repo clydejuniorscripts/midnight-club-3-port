@@ -339,6 +339,7 @@
       if (V && V.hear && V.ctx && V.ctx.state !== 'running') h += '<div class="note err">Sound is waiting for a click or key press.</div>';
       if (V && V.on) h += '<div class="row"><span class="dim">mic</span><span class="meter"><i id="sxMeter"></i></span></div>';
       if (V && V.err) h += '<div class="note err">' + esc(V.err) + '</div>';
+      h += carHtml();
       h += playersHtml();
       h += roomHtml();
       h += meetHtml();
@@ -378,7 +379,7 @@
       if (op === 'qedit') { quickEdit = !quickEdit; renderPanel(); return; }
       if (op === 'qreset') { QUICK = QDEF.slice(); lsSet('mc3.quick', ''); renderPanel(); return; }
       if (op === 'pfold' || op === 'punfold') { panelMin = op === 'pfold'; lsSet('mc3.panelmin', panelMin ? '1' : ''); renderPanel(); return; }
-      if (cloudClick(op) || friendClick(op, b) || raceClick(op, b) || helpClick(op) || peopleClick(op, b)) return;
+      if (cloudClick(op) || friendClick(op, b) || raceClick(op, b) || helpClick(op) || peopleClick(op, b) || carClick(op)) return;
       if (op === 'claim' || op === 'unclaim') say({ t: 'claim', on: op === 'claim' });
       else if (op === 'create') { const t = (panel.querySelector('#sxTag').value || '').trim(); crewOp('create', { tag: t, open: !panel.querySelector('#sxInv').checked }); }
       else if (op === 'join' || op === 'decline') crewOp(op, { tag: b.dataset.tag });
@@ -924,6 +925,46 @@
       else h += '<div class="row"><button data-op="mform">Post a meet-up</button>' + (L.length ? '' : '<span class="dim">none posted</span>') + '</div>';
       if (meetNote) { h += '<div class="note err">' + esc(meetNote) + '</div>'; meetNote = ''; }
       return h;
+    }
+
+    // ── Car: change it without leaving online (mc3menu.changeCar, the faster-boot session's menu
+    // drive: the game's own pause > Change Vehicle > Restart Cruise, same city, still online, ~16 s).
+    // Only in free-roam through Play Online. The new car reaches the others by itself (a watcher
+    // calls mc3ghost.setCar), and the race lobby picks it up from there.
+    let carBusy = false, carMsg = '', carErr = false;
+    const canChangeCar = () => { try { return !!(window.mc3menu && typeof mc3menu.changeCar === 'function' && mc3menu.online && ghost.engine && ghost.engine.live); } catch (_) { return false; } };
+    function carHtml() {
+      if (!window.mc3menu || typeof mc3menu.changeCar !== 'function') return '';
+      const cur = (mc3menu.st && (mc3menu.st.car || mc3menu.st.carId)) || ghost.me.car || '';
+      let h = '<h3 class="sec">CAR</h3><div class="row">Driving <b style="color:#ffcf7a">' + esc(cur ? carLabel(cur) : '?') + '</b></div>';
+      if (!canChangeCar()) return h + '<div class="dim">You can change car here while driving online (Play Online). In the game: Start &gt; Change Vehicle.</div>';
+      const cars = (mc3menu.cars || []).filter(Boolean);
+      h += '<div class="row">' + (cars.length > 1 ? '<select id="sxCar" style="flex:1;min-width:0">' + cars.map(c => '<option value="' + esc(c) + '"' + (carLabel(c) === carLabel(cur) ? ' selected' : '') + '>' + esc(carLabel(c)) + '</option>').join('') + '</select>' +
+           '<button data-op="cchg"' + (carBusy ? ' disabled' : '') + '>Change</button>' : '') +
+           '<button data-op="cnext"' + (carBusy ? ' disabled' : '') + '>Next car</button></div>';
+      h += '<div class="dim">Takes about 15 seconds: the game restarts your cruise in the same city, still online.</div>';
+      if (carBusy) h += '<div class="note">Changing car…</div>';
+      else if (carMsg) h += '<div class="note' + (carErr ? ' err' : '') + '">' + esc(carMsg) + '</div>';
+      return h;
+    }
+    async function changeCar(name) {
+      if (carBusy || !canChangeCar()) return;
+      carBusy = true; carMsg = ''; carErr = false; renderPanel();
+      if (mapOpen()) window.mc3ghost.toggleMap(false);          // the game's menus show while it changes
+      try {
+        const r = await mc3menu.changeCar(name || undefined);
+        const got = r && r.car ? carLabel(r.car) : '';
+        carErr = !!(name && got && carLabel(name).toLowerCase() !== got.toLowerCase() && !got.toLowerCase().includes(String(name).toLowerCase()));
+        carMsg = carErr ? 'Your profile does not have that car: still driving the ' + got + '.' : 'Now driving the ' + (got || 'new car') + '.';
+        sysLine(carMsg, carErr);
+      } catch (e) { carErr = true; carMsg = String(e && e.message || e); sysLine(carMsg, true); }
+      finally { carBusy = false; renderPanel(); }
+    }
+    function carClick(op) {
+      if (op === 'cchg') { const v = (panel.querySelector('#sxCar') || {}).value; changeCar(v); }
+      else if (op === 'cnext') changeCar();
+      else return false;
+      return true;
     }
 
     // ── Help: send a report / download the log ───────────────────────────────────────────
