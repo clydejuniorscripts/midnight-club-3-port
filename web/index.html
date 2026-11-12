@@ -1872,6 +1872,10 @@
     }
     const velHist = [];
     function send() {
+      // the game's own position, read here too: engineSync otherwise runs from the repaint loop,
+      // which a hidden or covered window doesn't run -- and with nobody else's frames arriving to
+      // trigger it, the player stopped sending (seen 2026-11-12 after a garage trip in a hidden pane)
+      try { if (performance.now() - selfAt > 120) engineSync(); } catch (_) {}
       const eng = selfLive();
       if ((!carVA && !eng) || !mc3net.room || !onlineRoam()) return;
       const p = eng ? selfPos.slice() : mc3h.vec(carVA);
@@ -2732,7 +2736,10 @@
     // Cruise): the engine draws another car, so it is read again and the others told
     // (reportCar: st.carId, mc3ghost.setCar).
     setInterval(() => {
-      if (!st.online || st.busy || join.on || mc3h.mode() !== 0 || !st.carId) return;
+      // mode 1 too: after a garage trip (buying or picking a car there) the game drives in mode 1, and the
+      // new car went unnoticed -- the others kept building the old one (owner, 2026-11-12)
+      const md = mc3h.mode();
+      if (!st.online || st.busy || join.on || (md !== 0 && md !== 1) || !st.carId) return;
       const v = internalCar();
       if (v && v !== st.carId) { log('[CAR] the player changed car: ' + st.carId + ' -> ' + v); try { reportCar(); } catch (_) {} }
     }, 1000);
@@ -3043,6 +3050,27 @@
     // ?PLAY_ONLINE=1: from the main menu straight on to Arcade > Cruise, the same drive as the
     // in-game Play Online (goOnline: Arcade is row 1, so the Xbox Live screen never shows),
     // with st.online set (the engine empties the streets) and the relay room joined.
+    // ── Back into free-roam from the game's own menus, after playing online this visit ──
+    // Buying a car means Go to Menus > Career > a dealership, then the game's own Arcade back into
+    // the city. The main menu marks the player offline (st.online, social ab7cd30), and a free-roam
+    // started from the menus stayed offline: they stopped sending and were invisible to everyone,
+    // in the old car or the new (owner, 2026-11-12). A player who came in through Play Online this
+    // visit is put back online when they are driving again: the city they are in decides the room.
+    { let lastM = -1, from3 = false;
+      setInterval(() => {
+        let m = -1; try { m = mc3h.mode(); } catch (_) { return; }
+        if (m === 3) from3 = true;
+        if (from3 && (m === 0 || m === 1) && !st.busy && !st.online && st.entered > 0) {
+          let live = false; try { live = !!(window.mc3ghost && mc3ghost.engine && mc3ghost.engine.live); } catch (_) {}
+          if (live) {
+            from3 = false; st.online = true;
+            try { reportCity(); } catch (_) {}
+            log('[PLAY] back in free-roam from the menus after playing online: online again' + (st.city ? ' in ' + st.city : ''));
+          }
+        }
+        if ((m === 0 || m === 1) && st.online) from3 = false;
+        lastM = m;
+      }, 1000); }
     // ── Preloaded from the site (?PRELOAD=1, in the site's own page, behind it) ──
     // The site starts this page as soon as the player has a username, so the game's own start
     // (20-40 s of legal screen, title, profile, menu) happens while they are still on the site.

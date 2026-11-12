@@ -89,6 +89,9 @@ def record_frame(bot_id, rec):
 
 STILL = 0                                      # --still N: the first N bots stand still (tests)
 PARK = None                                    # --park X,Z: where they stand (else their route's start)
+SWAP = 0.0                                     # --swap SECS: the bots change car (Jetta <-> Eclipse) every SECS,
+                                               # like a player who went to the garage (2026-11-12, owner: invisible after)
+SWAP_CARS = [("vp_jetta_03", "jetta"), ("vp_eclipse_04", "eclipse")]
 CARS = ["vp_jetta_03", "vp_golfr32_04", "vp_eclipse_04", "vp_lancer_04", "vp_350z_04", "vp_srt4_04"]   # --cars a,b,...
 
 async def bot(session, relay, room, k):
@@ -111,10 +114,14 @@ async def bot(session, relay, room, k):
                 print(f"{name}: in room {room}", flush=True)
                 last = time.monotonic(); rec_at = 0.0
                 while not stopping and not ws.closed:
+                    swap_i = (int(time.monotonic() // SWAP) + k) % 2 if SWAP else -1
                     if RECORDS and time.monotonic() - rec_at > 5.0:
                         rec_at = time.monotonic()
                         rec_n = getattr(bot, 'jitter', 0) and int(time.monotonic() // 5)
-                        await ws.send_bytes(record_frame(bot_id, RECORDS[(k + (rec_n or 0)) % len(RECORDS)]))
+                        rec = RECORDS[(k + (rec_n or 0)) % len(RECORDS)]
+                        if swap_i >= 0 and SWAP_CARS[swap_i][1] in _recs:   # the record of the car it drives now
+                            rec = bytes.fromhex(_recs[SWAP_CARS[swap_i][1]])
+                        await ws.send_bytes(record_frame(bot_id, rec))
                     now = time.monotonic(); dt = now - last; last = now
                     s += speed * dt
                     x, z, vx, vz = route_at(route, s + (0.5 if speed == 0 else 0))   # parked: a direction to face
@@ -122,7 +129,7 @@ async def bot(session, relay, room, k):
                         x, z, vx, vz = PARK[0] + 7.0 * k, PARK[1], 1.0, 0.0
                     await ws.send_bytes(frame(bot_id, x, ROAD_Y, z, math.atan2(-vz, -vx), name,
                                               FLAGS[k % len(FLAGS)], CREWS[k % len(CREWS)],
-                                              vx * speed, vz * speed, CARS[k % len(CARS)] if CARS else ""))
+                                              vx * speed, vz * speed, SWAP_CARS[swap_i][0] if swap_i >= 0 else (CARS[k % len(CARS)] if CARS else "")))
                     await asyncio.sleep(0.066)
         except Exception as e:                                         # relay restarting, room full, ...
             print(f"{name}: {e!r}; retrying", flush=True)
@@ -137,10 +144,12 @@ async def main():
     ap.add_argument("--still", type=int, default=0, help="the first N bots stand still (wheels, tag tests)")
     ap.add_argument("--park", default="", help="X,Z where the still bots stand (side by side)")
     ap.add_argument("--jitter", action="store_true", help="each send of the car record alternates between records (tests a changing record)")
+    ap.add_argument("--swap", type=float, default=0.0, help="change car (Jetta <-> Eclipse) every SECS")
     ap.add_argument("--cars", default=None, help="comma-separated car names the bots drive ('' = none sent)")
     a = ap.parse_args()
-    global STILL, PARK, CARS
+    global STILL, PARK, CARS, SWAP
     STILL = max(0, a.still)
+    SWAP = max(0.0, a.swap)
     if a.park: PARK = tuple(float(v) for v in a.park.split(","))
     if a.cars is not None: CARS = [c for c in a.cars.split(",") if c]
     bot.jitter = 1 if a.jitter else 0
