@@ -159,6 +159,9 @@ static struct mc3_ghost_table {
     float    pl_scale;      /* +5448 the page: a place's star size, x the racers' arrow scale (0 = 1.1) */
     float    pl_range;      /* +5452 the page: places further than this from the car are not drawn (0 = all) */
     uint32_t pl_drawn;      /* +5456 places drawn (count, diagnosis) */
+    uint32_t pl_marker;     /* +5460 the page, tests: 1 = the old two-arrow marker instead of the game's icon */
+    uint32_t pl_uv[4];      /* +5464 the page, tests: the icon's texture rect in 1/256 units (0 0 0 0 = 0 0 256 256) */
+    uint32_t pl_tex_last;   /* +5480 the last icon texture bound (diagnosis; 0 = none found) */
 } s_ghosts = { .version = 9, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
 
@@ -201,17 +204,81 @@ static uint32_t place_colour(uint32_t params, uint32_t k, uint32_t c)
     uint32_t at;
     if (params != s_plcol_params) {
         uint32_t esp0 = g_esp, eax0 = g_eax, ecx0 = g_ecx, edx0 = g_edx;
-        PUSH32(g_esp, 16u * 16u); PUSH32(g_esp, 0x0029D0CBu);
+        PUSH32(g_esp, 16u * 17u); PUSH32(g_esp, 0x0029D0CBu);   /* 16 places + white (the icons' colour) */
         sub_00198790();
         s_plcol = g_eax; s_plcol_params = params;
         g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
     }
-    if (!s_plcol || (s_plcol & 3u) || k >= 16u) return 0;
+    if (!s_plcol || (s_plcol & 3u) || k >= 17u) return 0;
     at = s_plcol + 16u * k;
     MEMF(at) = (float)((c >> 24) & 0xFFu) / 255.0f; MEMF(at + 4u) = (float)((c >> 16) & 0xFFu) / 255.0f;
     MEMF(at + 8u) = (float)((c >> 8) & 0xFFu) / 255.0f; MEMF(at + 12u) = (float)(c & 0xFFu) / 255.0f;
     return at;
 }
+/* A place's icon on the minimap, drawn the way the game draws its textured map icons (sub_000AEE60,
+ * sub_000AF610): the texture bound as the map's current one ([0x4D0CA4] / [0x4D0C0C], applied by its
+ * vtbl+0x24(0) when it changes), a matrix at the place put through the map's world->map transform
+ * (this->vtbl[0x90]), then sub_000AC960(this; colour RGBA floats*, matrix*, size, u, v, w, h) -- the
+ * texture rect in 1/256 units -- ret 0x1C. The textures are the map's own (sub_000AE7B0 loads them):
+ * +0x98 icon_garage, +0x9C icon_trophy, +0xA0 icon_warehouse (the movers' truck), +0xA4 icon_star.
+ * Owner, 2026-11-12: "the markers ... are using the wrong icon on the large map and minimap". */
+extern void sub_000AC960(void);
+static int ghost_va_ok(uint32_t va);
+static int place_icon(uint32_t map, uint32_t ref, uint32_t tex, uint32_t colour, float size, float x, float y, float z)
+{
+    uint32_t sp0 = g_esp, m, target;
+    recomp_func_t fn;
+    if (!ghost_va_ok(tex) || !ghost_va_ok(MEM32(tex))) return 0;
+    if (tex != MEM32(0x004D0CA4u)) {                 /* bind it, as the game does */
+        uint32_t f24 = MEM32(MEM32(tex) + 0x24u);
+        recomp_func_t bind = recomp_lookup_manual(f24);
+        if (!bind) bind = recomp_lookup(f24);
+        if (!bind) return 0;
+        PUSH32(g_esp, 0u);
+        g_ecx = tex;
+        PUSH32(g_esp, 0x000AEF2Bu);
+        bind();
+        g_esp = sp0;
+    }
+    MEM32(0x004D0CA4u) = tex;
+    MEM32(0x004D0C0Cu) = tex;
+    s_ghosts.pl_tex_last = tex;
+
+    g_esp -= 0x40;
+    m = g_esp;
+    MEMF(m + 0x00) = 1.0f; MEMF(m + 0x04) = 0.0f; MEMF(m + 0x08) = 0.0f;
+    MEMF(m + 0x0C) = 0.0f; MEMF(m + 0x10) = 1.0f; MEMF(m + 0x14) = 0.0f;
+    MEMF(m + 0x18) = 0.0f; MEMF(m + 0x1C) = 0.0f; MEMF(m + 0x20) = 1.0f;
+    MEMF(m + 0x24) = x;    MEMF(m + 0x28) = y;    MEMF(m + 0x2C) = z;
+    target = MEM32(MEM32(map) + 0x90u);
+    fn = recomp_lookup_manual(target);
+    if (!fn) fn = recomp_lookup(target);
+    if (!fn) { g_esp = sp0; return 0; }
+    {
+        uint32_t saved = g_esp;
+        PUSH32(g_esp, m + 0x24u);
+        PUSH32(g_esp, ref + 0x24u);
+        PUSH32(g_esp, m + 0x24u);
+        g_ecx = map;
+        PUSH32(g_esp, 0x000AF69Cu);
+        fn();
+        g_esp = saved;
+    }
+    {
+        uint32_t u = s_ghosts.pl_uv[0], v = s_ghosts.pl_uv[1], w = s_ghosts.pl_uv[2], h = s_ghosts.pl_uv[3];
+        if (!w || !h) { u = 0; v = 0; w = 256u; h = 256u; }
+        PUSH32(g_esp, h); PUSH32(g_esp, w); PUSH32(g_esp, v); PUSH32(g_esp, u);
+    }
+    PUSH32(g_esp, ghost_f2u(size));
+    PUSH32(g_esp, m);
+    PUSH32(g_esp, colour);
+    g_ecx = map;
+    PUSH32(g_esp, 0x000AF6D8u);
+    sub_000AC960();
+    g_esp = sp0;
+    return 1;
+}
+
 /* guest RAM (the title's heap) or a thread's stack: somewhere a matrix can be */
 static int ghost_va_ok(uint32_t va)
 {
@@ -354,6 +421,15 @@ void sub_000B0A50(void)
                     uint32_t col;
                     if (!pl.kind || !isfinite(pl.x) || !isfinite(pl.z)) continue;
                     if (rng > 0.0f && (pl.x - px) * (pl.x - px) + (pl.z - pz) * (pl.z - pz) > rng * rng) continue;
+                    if (!s_ghosts.pl_marker) {               /* the game's own icon for it */
+                        static const uint32_t tex_at[5] = { 0u, 0x98u, 0xA0u, 0x9Cu, 0xA4u };   /* kind 1 garage, 2 movers, 3 tournament, 4 meet-up */
+                        uint32_t white = place_colour(params, 16u, 0xFFFFFFFFu);
+                        if (pl.kind <= 4u && white &&
+                            place_icon(map, mtx, MEM32(map + tex_at[pl.kind]), white, scale * mul, pl.x, s_ghosts.self[1], pl.z)) {
+                            s_ghosts.pl_drawn++;
+                            continue;
+                        }
+                    }
                     col = place_colour(params, k, pl.color);
                     if (!col) col = params + 0x30u;
                     gh.x = pl.x; gh.y = s_ghosts.self[1]; gh.z = pl.z; gh.on = 1u;
@@ -1406,24 +1482,81 @@ static void rc_pose(uint32_t veh, uint32_t car)
  * was drawn (the borrowed traffic car's wheels used to show through until 1f03c6a). The wheel's
  * mounting point in the car's frame is at +0xE4 (x y z, from the model): posed here, the car's
  * rotation and that point. (They don't spin or steer.) */
-static void rc_wheels(uint32_t veh, uint32_t car)
+/* Spin and steer (owner, 2026-11-12: "we need to fix the wheel rotations too, it's not synced"),
+ * per real-car slot, from how its car moved since the last frame: speed along its forward row
+ * (forward = minus the row out of the back, +0xB8), the heading's turn toward its left; the wheels
+ * roll by speed * dt / radius (the mounting height, about the wheel's radius) and the front ones
+ * (mounted ahead of the middle) steer by atan(turn rate * wheelbase / speed), smoothed, 0 below
+ * 1 m/s, at most 35 degrees. Positive steer = to the left. */
+static struct { uint32_t car; float t, px, pz, fx, fz, spin, steer; } s_wh[MC3_CARS];
+
+static void rc_wheels(uint32_t veh, uint32_t car, int slot, float now)
 {
     static const uint32_t at[4] = { 0xD8u, 0xDCu, 0xE0u, 0xE4u };
-    uint32_t sim = ghost_va_ok(veh) ? MEM32(veh + 8u) : 0u;
-    float m[12];
-    int k, q;
+    uint32_t sim = ghost_va_ok(veh) ? MEM32(veh + 8u) : 0u, wh[4];
+    float m[12], lx[4], ly[4], lz[4], zf = 0.0f, zr = 0.0f, rad = 0.33f, base;
+    float fx, fz, rx, rz, spd = 0.0f, dt;
+    int k, q, nf = 0, nr = 0;
     if (!ghost_va_ok(sim)) return;
     for (q = 0; q < 12; q++) m[q] = MEMF(car + 0xA0u + 4u * (uint32_t)q);
     for (k = 0; k < 4; k++) {
-        uint32_t w = MEM32(sim + at[k]);
-        float lx, ly, lz;
-        if (!ghost_va_ok(w) || MEM32(w) != 0x004186C0u) continue;
-        lx = MEMF(w + 0xE4u); ly = MEMF(w + 0xE8u); lz = MEMF(w + 0xECu);
-        if (!isfinite(lx) || !isfinite(ly) || !isfinite(lz) || fabsf(lx) > 5.0f || fabsf(ly) > 5.0f || fabsf(lz) > 5.0f) continue;
-        for (q = 0; q < 9; q++) MEMF(w + 0x10u + 4u * (uint32_t)q) = m[q];
-        MEMF(w + 0x34u) = m[9]  + lx * m[0] + ly * m[3] + lz * m[6];
-        MEMF(w + 0x38u) = m[10] + lx * m[1] + ly * m[4] + lz * m[7];
-        MEMF(w + 0x3Cu) = m[11] + lx * m[2] + ly * m[5] + lz * m[8];
+        wh[k] = MEM32(sim + at[k]);
+        if (!ghost_va_ok(wh[k]) || MEM32(wh[k]) != 0x004186C0u) { wh[k] = 0; continue; }
+        lx[k] = MEMF(wh[k] + 0xE4u); ly[k] = MEMF(wh[k] + 0xE8u); lz[k] = MEMF(wh[k] + 0xECu);
+        if (!isfinite(lx[k]) || !isfinite(ly[k]) || !isfinite(lz[k]) || fabsf(lx[k]) > 5.0f || fabsf(ly[k]) > 5.0f || fabsf(lz[k]) > 5.0f) { wh[k] = 0; continue; }
+        if (lz[k] < 0.0f) { zf += lz[k]; nf++; } else { zr += lz[k]; nr++; }
+        if (ly[k] > 0.2f && ly[k] < 0.6f) rad = ly[k];
+    }
+    base = (nf && nr) ? zr / (float)nr - zf / (float)nf : 2.6f;
+    if (!(base > 1.0f && base < 5.0f)) base = 2.6f;
+
+    /* the car's motion since the last frame */
+    fx = -m[6]; fz = -m[8];                          /* forward, flat */
+    { float l = sqrtf(fx * fx + fz * fz); if (l > 1e-4f) { fx /= l; fz /= l; } }
+    rx = m[0]; rz = m[2];
+    if (slot >= 0 && slot < MC3_CARS) {
+        if (s_wh[slot].car != car) {                 /* a new car in this slot */
+            s_wh[slot].car = car; s_wh[slot].t = now; s_wh[slot].px = m[9]; s_wh[slot].pz = m[11];
+            s_wh[slot].fx = fx; s_wh[slot].fz = fz; s_wh[slot].spin = 0.0f; s_wh[slot].steer = 0.0f;
+        }
+        dt = now - s_wh[slot].t;
+        if (dt > 0.0f && dt < 0.5f) {
+            float dx = m[9] - s_wh[slot].px, dz = m[11] - s_wh[slot].pz, want = 0.0f, a;
+            spd = (dx * fx + dz * fz) / dt;          /* + forward, - reversing */
+            if (fabsf(spd) > 90.0f) spd = 0.0f;      /* a jump (teleport, new spot), not a speed */
+            s_wh[slot].spin += spd * dt / rad;
+            s_wh[slot].spin = fmodf(s_wh[slot].spin, 6.2831853f);
+            if (fabsf(spd) > 1.0f) {                 /* the heading's turn toward the left (rad/s) */
+                float turn = -((fx - s_wh[slot].fx) * rx + (fz - s_wh[slot].fz) * rz) / dt;
+                want = atanf(turn * base / fabsf(spd));
+                if (spd < 0.0f) want = -want;
+                if (want > 0.61f) want = 0.61f; if (want < -0.61f) want = -0.61f;
+            }
+            a = dt * 8.0f; if (a > 1.0f) a = 1.0f;   /* smoothed */
+            s_wh[slot].steer += (want - s_wh[slot].steer) * a;
+        }
+        if (dt != 0.0f) { s_wh[slot].t = now; s_wh[slot].px = m[9]; s_wh[slot].pz = m[11]; s_wh[slot].fx = fx; s_wh[slot].fz = fz; }
+    }
+
+    for (k = 0; k < 4; k++) {
+        float r0[3], r1[3], r2[3], st = 0.0f, sp = 0.0f, cs, sn, cp, spn;
+        uint32_t w = wh[k];
+        if (!w) continue;
+        if (slot >= 0 && slot < MC3_CARS) { sp = s_wh[slot].spin; if (lz[k] < 0.0f) st = s_wh[slot].steer; }
+        /* steer: yaw about the car's up row; right' = c*right - s*back, back' = s*right + c*back */
+        cs = cosf(st); sn = sinf(st);
+        for (q = 0; q < 3; q++) { r0[q] = cs * m[q] - sn * m[6 + q]; r2[q] = sn * m[q] + cs * m[6 + q]; r1[q] = m[3 + q]; }
+        /* spin about the wheel's own right row: rolling forward tips its up row forward */
+        cp = cosf(sp); spn = sinf(sp);
+        for (q = 0; q < 3; q++) {
+            float u = r1[q], b = r2[q];
+            MEMF(w + 0x10u + 4u * (uint32_t)q) = r0[q];
+            MEMF(w + 0x1Cu + 4u * (uint32_t)q) = cp * u - spn * b;
+            MEMF(w + 0x28u + 4u * (uint32_t)q) = spn * u + cp * b;
+        }
+        MEMF(w + 0x34u) = m[9]  + lx[k] * m[0] + ly[k] * m[3] + lz[k] * m[6];
+        MEMF(w + 0x38u) = m[10] + lx[k] * m[1] + ly[k] * m[4] + lz[k] * m[7];
+        MEMF(w + 0x3Cu) = m[11] + lx[k] * m[2] + ly[k] * m[5] + lz[k] * m[8];
     }
 }
 
@@ -1576,7 +1709,7 @@ static void rc_frame(uint32_t mgr, float now)
             MEMF(car + 0xC8u) = s_car_cur[k][10] - s_ghosts.car_yoff + s_ghosts.rc_yoff;
             MEMF(car + 0xCCu) = s_car_cur[k][11];
             rc_pose(s_rc[r].veh, car);
-            rc_wheels(s_rc[r].veh, car);                     /* and its wheels where they go */
+            rc_wheels(s_rc[r].veh, car, k, now);             /* and its wheels where they go, rolling and steering */
             car_put_far(c->veh);                             /* its traffic car out of sight */
             s_ghosts.rc_slot[k] = car;
             shown++;
