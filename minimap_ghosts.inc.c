@@ -2010,4 +2010,31 @@ void sub_0040FB2D(void)
     sub_0040FB2D_gen();
 }
 
+/* ── Loading: an async request that never finishes (the garage-load freeze, 2026-11-12) ────────
+ *
+ * Caught twice (live 6af5c551, garage load; next 6af60d74, Career load): the main thread in the
+ * loading loop, sleeping 10 ms at a time in sub_001EEF60 (ret 0x001EEFA7) while entry
+ * [0x4FD0C0] + (handle & ([0x4FD0DC] - 1)) * 16 has state 4 at +0xC -- an async request that never
+ * completes; vblank and the guest lock were fine. Diagnostics only: after 10 s of that wait, the
+ * entry, the handle and the table's other fields are logged once per wait ([LOAD]), so the next
+ * capture says what the request was and which thread owes it. */
+extern void sub_001EF3F0_gen(void);
+void sub_001EF3F0(void)
+{
+    static uint32_t s_entry, s_n;
+    static unsigned s_said;
+    if (MEM32(g_esp) == 0x001EEFA7u) {
+        uint32_t e = g_esi;
+        if (e != s_entry) { s_entry = e; s_n = 0; }
+        if (++s_n == 1000u && s_said++ < 10 && ghost_va_ok(e))
+            fprintf(stderr, "[LOAD] waited 10 s for async request %08X (entry %08X: %08X %08X %08X %08X;"
+                    " table %08X count %u, [4FD0C4] %08X)\n",
+                    g_edi, e, MEM32(e), MEM32(e + 4u), MEM32(e + 8u), MEM32(e + 12u),
+                    MEM32(0x4FD0C0u), MEM32(0x4FD0DCu), MEM32(0x4FD0C4u));
+    } else if (MEM32(g_esp) != 0x001EEFA7u && s_n) {
+        s_n = 0; s_entry = 0;
+    }
+    sub_001EF3F0_gen();
+}
+
 /* <<< mc3-web-port: minimap ghosts */
