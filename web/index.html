@@ -1419,17 +1419,18 @@
       tourn: { fill: '#e8b52f', label: 'Tournament', note: 'start of a career tournament' },
       meet: { fill: '#ffd84a', label: 'Meet-up', note: 'posted by a player (M panel, MEET-UPS)' },
     };
-    // The same marker the game's own minimap draws for a place (engine table v9: two of the game's
-    // arrows, one pointing north and one south, tips together) -- owner, 2026-11-12: "the stuff on
-    // the minimap should match what's on the M menu map". North is up on this map.
+    // The game's own HUD map icons (texture_x/icon_*.tex on the disc, decoded by tools_icons.py):
+    // the garage's, the movers' (icon_warehouse: a truck), the trophy, and the checkered flags for
+    // meet-ups -- owner, 2026-11-12: "the markers ... are using the wrong icon ... fix it"
+    const ICON_SRC = { garage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAACX0lEQVR4nIVSX0hTURj/tt30g13hNijunnKwLckSl8KlPzJDZVosy3oaqbhiBNmDPUQjiJgPoQ86fIpVFEIZ+AfXorZUSJIiGJhWg8ygnixaaNblHio8cc641+mgfvDj+75zzu/3fedwTCgi5EPZAXZvOR7y7kYHq1X7YY3FRHL2QyI1+4QA8lqHKc+g+ODOLZ3hZuu56TfEMf2W8MV3nwj4fR6e+xs9qdFH6Uh8YuG54YAiMhZfDdj6piIy9ZYjBQCDsrjOBzeClL6//K39eEWrJCIwmpkJ61xTVtR1La6C3nkzYv1B8DfuZantWIM72tzg3p+bANEzGpa/eveUUESkkiRtIIpIh+4PUU3TOEe6PTRQJ7OYQgEscPGE7c5oWOZi3aC1rZVqv7UctXUyIxSAc6TbsxSokyvNirvoyMuFX8ao/qN+iN2KFVxhPD4OHWc6jHrs6ZLcUmuv4G+QD2aQiCcgdDrE4/8gLP8EWFXXgBAC1U6EwduDMJma5JvD94Zh+ccyzy1mC6CAQCD3yO5tBLbSJRBYUe1CgCRAepEAfsyJGep99UaeSBRO8yxDwHz98cpDbuLc+CN7+nugN9priDcb1OzCzzMZMm9OL5IoAGTPNkkFHSaSExAKhTjzcekkPzs/kyGv2W8ySSKeZ7+wqaqEggD/ZMsBiWYGHFlJwn2ShKAbMA4wk7tdMlXKsEDoq7LSvuB2XXyKiRm5OG+6zrZavKC4sFRf+PJ9jcfGSiskX6mTkbHVKwDwQt/fbAArhJQqTmxXnOhVXMgM/rD11Jx6MzWnTkkiZvPP/wXOwA6r6vKmSgAAAABJRU5ErkJggg==', movers: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAD2klEQVR4nM1XX0hTURj/Nq+1qZGyUFdPo+GyRj35oDmGa2EZq7EysojooUKQXqqHCHwQwiB7EUOclJHlg8XaWg+t1kRm+dBDfwjHbLHebIJMYeJVpzfOuedc79X9uatR/uDbveecb/f3O9/59x0Fx3GQE5Js5nZGldPnmFycZ0LeWlhduTIT9llnwj5UVUGaYhpDI2gMjX5QFvRpqm3jcr+pkBGB4pmQ9+6k+/J5ACgBUGdxX0A/iSq7c1BTbbsBAPN/LCDq77j462NvN09MIUsARaKyprVFZ21/JV9Ako9eJBh4GQkGbKuKqKTZFYxDNLYE0dgyNgRdRSGxLeAwlUn8lZwO9CaLV2+yHMcVTG12AZFgYCwSDBxERSqg6/k0jE/MA5vM3H8VA1C7txiunyoXBCDoTZb3epOlPquAyMht3HNaHgt9g3vPp4V2OQIorp0qh/pqo1DGkWi4dTytgKi/42L4w+hDWv4xFoDrI1KCXAQgdDUA7K63CGVDndkmnhMKkYDi8U7tr3hSjSfch4l53PNshNmAdgXHIR04rPxQ7OQmErU3pyrp6lBSR7TUxLNdHPa/heudZCKXEC6QCCDrXJhw69Hc3IxNLpqONkFPdw/uPRbhXxMh5lIKO5yo92i2rycfHh7GZjabZQlA5EjE0zuWdFHAy0GJ9/bVlSv8BqOGR5+NeNyplZaWQlFRkfDP0fej/AZObR10eh220PcQfrLGLqHt2cdtZCNT85xJlv8E2tsz9cbj8UBZmXSDSQfUa2RtV9tweSoShYEnA+B2uSV+iFNjOEKGgD9YeJUur/DOLUxBPB6XGLfMSY1bMzpH6PijJyK3n7TzHXF5xALwkyFleqrlDTQSLDubzqVCsgpSozQnUuM+IyyxS5I6lmWx+d74QFWyMVdgyDMGALsgj9BqtbyAxCz09PakcokJEUDJBEWzw5FPHZi8rZWfkGJQTiUp+PPKCgBOpxObGE3HmsQCMCeDczhlwQOAhQuo4qypGN66iNfP+wB7rskmDf8Iw9DgEPT396c8nM7t+7SWsCgL+hA3H4FqWxAAFqnjicb9kG+gHEGEBM0bGVpTZXc+nnRfvoTe7UcOgMf3Fdyvv8BQ++mMHy5UFQrvrhc0dBtBExTCNZjqON4+3qmNxdSHt6ICIkci0q5igvVLi01I03Y0BCgxqSMRKGMWJMcxI/Kdq6xpbZ0jCcmZuh1QswpZE5JUhBsSEpQVkX5W1phbxJmyYlOlZJsiKYX/npbn92KyiOaVzto+8K+vZotoWZOr2Vwmb0Uut2OZl9MHZGOThZwEYOT5ev4bj5EQCR5K024AAAAASUVORK5CYII=', tourn: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAD60lEQVR4nMWX32sTWRTHT5sIFw0ywaARFFpQWFkfKghu2ZZgsQ9md5o1dTYYacMGRPbBR8EVH4uof4BCEMEYLGQnmTSBah/0oQ+rrDBdxRcf9EXsPIhJoSsT6I8r5zb35k7aTPND8cA3mUluzvczd86ZewOUUthOhmEMK4ryWlEUCl5wFfES1Kf0w/R4xa5smxvaMW8DQEBsl7+HUbiE3+9/DQA/8vPh0LD4Tv1VhR2eHVAoFcRnc6U5+edle8Xe42pAXejKn8p+fuWoRCJBLctyqPKx4lD6YZpqmiZmwlwwB9w8et3glpeXdy/9vwRck4lJUBTFVUePHIXKUgWqq1Umy7IOdjwDlFKvfH9DIyFq27ZDdIU6dPPWTbynQouLi/6uijA0EnouQwQDQZpMJDcBGLpBE5MJh/mp0VNm113w5OmTARkCAWQIbi66RDI3F8wTXQNYHy3UgDqmPsfEhBCm2LkYtVc2ZiGTyTRe+UtzwRw0F0z4KgCpu6lrPDkHmM5OCwBUNBrdEqJrgNTd1O9yYoe5BICzsBVEVwDFUnEQHyY8oTqmOs0lAK7GLjAM47eOAIqF4k/BQPA/xadQLnvZpnSVNo+1jY7AbuBFSXykrOf1phDgZo7Vzs0nzk1sAGwXDV1BfMQVAtzMOQA3bxVAhqgBNIUA+eTFvy+Oy+Yo2bwdAA4hATCI+w/uTzQFiMfi/8gFlLqTcpi3AtBYlMVCUVxMbUZtI2+ENgHEY/EbuHrJ5tZ7i+pZnSb/SLYNcOXqFSYMGaJWU684BOCL/rce5sunbI4KBoMdAwwODdILyQsOCKmrXgkA4iUfOID6iyrM8RgBcBY6uQUIgKZoziHktsZZgKnrU3/Kq52e19ng+EScFU74dJjOz8/TlkMqwst/XWZPzsiZCH33/h2Tdqa+WSFe8gZk86nrUywHQvDKRYC2YgsA1O3UbQaQvpeWAajYEY2cHGHCyBt5sWEZGhqCTmP05Kg4nnu0sVdUVZWJR68M8C0DAR4/eiwg6gCrAKi+/j44dvwYFHIFmC3NYmEy7d2/tz0nb12H+g+BFtVErsDuACgBBYiPiD1jL//d+NlxkSMyFhHv/X39HV/1Lt+ulsZRFF9eGzeZ3camTSylNJvNigdeL3zn8PKD87Hz7N3j8TgGNFYtIaTFjACFXA7yuRnn9+vO057aVDSNRsNwOOzqP1ustzBGFYu8eaxDJpO5JK+AjeIPEi63sWw8+4Nal8vYtex09mKPbdtIsjOXy/0MAD/MzMzsq00kTtYaABwolUonAOAwfl6tVl0vidRvQTkSjT5bp543APCZN6cW1d4CgKmd1Uwc9AVukb17ysS57AAAAABJRU5ErkJggg==', meet: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAFAElEQVR4nK2Xf2gcRRTHX+xVtqXCCSIXEGygileU/kBI6T/VJKd09UiyyfTIhXg2f6h42txRCEr/SRCqCcqlESmU4mHc5GDvx2rT/CDVXEAohEpLLSRg5c5Q8BDBC/rHFi5l5M12JnM/cj+KD77Z2bnNvs+8N/tmpolSCo9iyWTyFbwePXTUeti1in9aDrQ09iJKaV1KxBOq3+f/RlGUrKIolAtfwaWeVG8RQr6ilD5f73uhDsfvKg7lN8WhUCbJeSmALELIkmEYNUGaqqTA2d7Wbl7/6ToLtTAHgKZp4vb4seMwvzDP2vwqW2goNBGZiITrTkEmm0EdAoC8PCKtR6N6TKfVbGNjgwYGAtS5zymE/+v1em/ncjlnLpernYJMBefo2CpYTPUaB+Hv4BC1AJyyc1VVheNGAdDMlFk0L7xer1EVoO3VtrTsPJPNlAGoHpWe/+R8mbPpmWmmUsvlckUQwfeDoYoAhmF04gN8dluWxVRqoaEQdb/g3u4o2Dpy+AhdWlgqex7foeu6AFD2Kf9QSl1lAISQWxwgFovtCICGAAjCAdAxAjCYCgAoTdM4APUP+IeKAAzDOCwIpdHvBFAUBXn0VQBQHOBhFJjvx/BTjMfjAf5ZRqPRmtUzMhFh13AoDNd+uMbang5P2XObm5tYssW9VD+eSJrJdlEHePhRub9yTJejl1k08PvnfSg+mkQiQV0uF2050ELN70zRn8/nmaa+nWKjZZ+xrpfNBX1KH7H+tWwAqXwKR3wyIgCXDIDiAHIf8RHmGAGwzYqYphWlgfV1a2kEYCkotbmrc5C9lwX1DRXUN1W7zM7NQ/C9IASDwYppCZ8Nw8GXDor72auzMDs3C7qus9DLqSgywzBOlEaAj5xHgacDf8NRowYHB0UEZPGR8xTw2Y+qFAGH96T3Dw7zYOsBXPn+CiiKAss/LsPa3TXoI32wZ9ceuL91H5qbm8GpYLEESBkpuBS9BLt37YbTb51mfZ3dnTAcHmbtvY/vBV+3D3pO9cD6r+vQ0d4hJiyzJnthAzYRtqlo76lemrmXoU6nk7XBAbT1WCs98+EZJqyGfKHhpZnfY+l1PeWisZkYu6LcL7qZcPR4Fb40LW1Z23OAUaTMFHhe88DwWXsUaNNfT4v25MVJaH6ymbVx9NyiU/anyyOxuLDIrut318Uzwx8Nw9inY3L2f8c/DEDr1hK81/O6B8a/GIexz+2HV2+swurPbLcFrS+3iv/2dnlFu6u7S7Qjk3aNQHM/52ahv3njJox/Nl6UAk3TbttDtyzQZ/QPMNQonHzy4sOrHl5RLNRxU6wBXNiHv/kH/EwXvrxQtFag5B0ULdD9tEBtAMuynuYAbLZWWH45CDopdc6FvwnHJYtVwkgIANJD0uhcBgCNaBc5gByFMivU0A7Py3tII2acKAOw7Cj8XboL+j8A/H1+ASCPngHIm4PRkdG3RSocQI04bmAas9INDCvH2+/MZ7KZ/VX3hMRHojJEIBB4ZABMZcmA+us6FxAJAgsSyjTNugEwfWIbVsV51YMJ8ZGIDMA1OjJKV9IrRU7v/HKHxqZj9NzH58oPKQ7I7+S85sloZXkFDyVrO51+aokQslia84aPZlbBAj2mv6P1aGuNODYMo7Wes2FTlaMZM1wFJXsmmUj2phKpZwEA95G2S7u0rgDARn9//wIA/Fn1pZI1ClBuW8W3uJQ3Yv8BLXBIvZNVe4cAAAAASUVORK5CYII=' };
+    const ICON_IMG = {};
+    for (const k in ICON_SRC) { const im = new Image(); im.src = ICON_SRC[k]; ICON_IMG[k] = im; }
     function placeIcon(c, k, x, y, r) {
-      const st = PLACE_STYLE[k]; if (!st) return;
-      c.save(); c.translate(x, y);
-      c.fillStyle = st.fill; c.strokeStyle = '#000'; c.lineWidth = 2.5; c.lineJoin = 'round';
-      c.beginPath();
-      c.moveTo(0, 0); c.lineTo(-r * 0.62, -r); c.lineTo(r * 0.62, -r); c.closePath();
-      c.moveTo(0, 0); c.lineTo(-r * 0.62, r); c.lineTo(r * 0.62, r); c.closePath();
-      c.fill(); c.stroke();
+      const im = ICON_IMG[k]; if (!im || !im.complete || !im.naturalWidth) return;
+      const s = 2 * r;
+      c.save(); c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
+      c.shadowColor = 'rgba(0,0,0,.7)'; c.shadowBlur = 4;
+      c.drawImage(im, x - s / 2, y - s / 2, s, s);
       c.restore();
     }
     // a click on a legend row hides / shows that kind of place (remembered in mc3.placesoff)
@@ -1440,7 +1441,7 @@
       for (const p of (placeCity === 'sd' ? PLACES.concat(meetPlaces()) : [])) {   // the M map's image is San Diego
         if (placesOff.has(p.k)) continue;
         const [u, v] = uv(p.x, p.z), px = u * S, py = v * S, big = p.k !== 'tourn';
-        placeIcon(c, p.k, px, py, big ? 15 : 12);
+        placeIcon(c, p.k, px, py, big ? 16 : 14);
         c.font = (big ? '700 13px' : '700 11px') + ' Verdana'; c.lineWidth = 3.5; c.strokeStyle = 'rgba(0,0,0,.9)';
         c.fillStyle = big ? '#fff' : '#ffe9b0';
         c.strokeText(p.name, px, py + (big ? 31 : 25)); c.fillText(p.name, px, py + (big ? 31 : 25));
@@ -1455,7 +1456,7 @@
         const y = y0 + 9 + lh / 2 + i * lh, off = placesOff.has(k);
         legendRows.push({ k, x0, x1: x0 + w, y0: y - lh / 2, y1: y + lh / 2 });
         c.globalAlpha = off ? 0.35 : 1;
-        placeIcon(c, k, x0 + 24, y, 12);
+        placeIcon(c, k, x0 + 24, y, 13);
         c.fillStyle = '#fff'; c.font = '700 13px Verdana'; c.fillText(PLACE_STYLE[k].label + (off ? '  (hidden: click to show)' : ''), x0 + 46, y - 7);
         c.fillStyle = '#9aa6b3'; c.font = '11px Verdana'; c.fillText(PLACE_STYLE[k].note, x0 + 46, y + 9);
         c.globalAlpha = 1;
