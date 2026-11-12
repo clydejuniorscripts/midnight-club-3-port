@@ -345,7 +345,9 @@
     const el = document.getElementById('boot'), fill = el.querySelector('#bootbar i');
     const phaseEl = document.getElementById('bootphase'), pctEl = document.getElementById('bootpct');
     const noteEl = document.getElementById('bootnote');
-    const EXPECT = 6e6;                    // bytes the game has read by the time its main menu shows (measured: 5.9-8 MB)
+    const ONLINE_ONE_BAR = new URLSearchParams(location.search).get('PLAY_ONLINE') === '1';
+    if (ONLINE_ONE_BAR) { const s = document.querySelector('#boottitle span'); if (s) s.textContent = 'PLAY ONLINE'; }
+    const EXPECT = 6e6;                   // bytes the game has read by the time its main menu shows (measured: 5.9-8 MB)
     const st = { phase: 'engine', eng: 0, engTotal: 0, tPhase: performance.now(), t0: performance.now(),
                  reads: 0, bytes: 0, flips: 0, pct: 0, done: false, failed: null, lastMove: performance.now(), marks: {} };
     const mark = k => { if (!(k in st.marks)) st.marks[k] = { t: Math.round(performance.now() - st.t0), bytes: st.bytes, reads: st.reads, flips: st.flips }; };
@@ -460,8 +462,12 @@
       if (p > st.pct + 0.05) st.lastMove = now;
       if (st.phase === 'data' && !(st.preTotal && st.pre >= st.preTotal) && now - st.lastMove > 20000) note ='Still downloading — the connection to the host is slow right now. Hang tight.';
       st.pct = p;
-      fill.style.width = p.toFixed(1) + '%';
-      pctEl.textContent = Math.floor(p) + '%';
+      // Play Online from the site: one bar for the whole way in. Starting the game is the first
+      // half; the "Joining online" card (its bar starts at 50%) is the second. Players read two
+      // bars that each ran to the end as "it loads twice" (owner, 2026-11-12).
+      const shown = ONLINE_ONE_BAR ? p / 2 : p;
+      fill.style.width = shown.toFixed(1) + '%';
+      pctEl.textContent = Math.floor(shown) + '%';
       phaseEl.textContent = label; noteEl.textContent = note;
     }
     setInterval(tick, 250);
@@ -2027,7 +2033,10 @@
     const jEl = document.getElementById('joining'), jPhase = document.getElementById('joinphase'),
           jNote = document.getElementById('joinnote'), jFill = jEl.querySelector('.bar i');
     const join = { on: false, t0: 0, t0Load: 0, iv: 0, boot: false };
-    function joinSay(phase, note, pct) { jPhase.textContent = phase; if (note != null) jNote.textContent = note; if (pct != null) jFill.style.width = pct + '%'; }
+    // jPct: on a Play Online launch from the site the loading card was the first half of one bar,
+    // so this card's bar carries on from 50% instead of starting over (see mc3boot ONLINE_ONE_BAR)
+    const jPct = x => (join.boot ? 50 + x / 2 : x).toFixed(1) + '%';
+    function joinSay(phase, note, pct) { jPhase.textContent = phase; if (note != null) jNote.textContent = note; if (pct != null) jFill.style.width = jPct(pct); }
     // boot: shown at page start for ?PLAY_ONLINE=1, underneath the loading card (#boot), so
     // when that card fades at the main menu this one is already in place over the menus.
     function joinShow(boot) {
@@ -2067,7 +2076,7 @@
       if (m === 0 && !st.busy) {
         if (!join.t0Load) { join.t0Load = now; joinSay('Loading San Diego…', 'The city is loading — you will spawn in free-roam.'); }
         // eases from 40% toward 97% while the city loads (no measure of it exists)
-        jFill.style.width = (40 + 57 * (1 - Math.exp(-(now - join.t0Load) / 12000))).toFixed(1) + '%';
+        jFill.style.width = jPct(40 + 57 * (1 - Math.exp(-(now - join.t0Load) / 12000)));
         if (now - join.t0Load > (slow ? 240000 : 90000)) joinHide('mode 0 for ' + Math.round((now - join.t0Load) / 1000) + ' s');
       }
       if (m === 3 && !st.busy && now - join.t0 > 4000) joinHide('back at the menu');   // the drive gave up
@@ -2132,8 +2141,10 @@
       try {
         if (!mc3net.room) mc3net.join(new URLSearchParams(location.search).get('ROOM') || 'mc3');
         let c = -1;                // (the cursor is found within ~1.2 s of the menu; a press made
-        for (let i = 0; i < 30 && (c = cursor()) !== 1; i++) {        // during its fly-in is just made again)
-          if (c < 0) await sl(300); else { await (c > 1 ? mc3h.up() : mc3h.down()); await sl(250); }
+        // Waiting for the cursor counts apart from presses: on a slow or busy machine the menu can take
+        // longer than 9 s to show one (2026-11-12, Brave at ~1 fps: "could not reach Arcade (cursor -1)").
+        for (let i = 0, waited = 0; i < 30 && waited < 100 && (c = cursor()) !== 1; ) {   // (during its fly-in is just made again)
+          if (c < 0) { waited++; await sl(300); } else { i++; await (c > 1 ? mc3h.up() : mc3h.down()); await sl(250); }
         }
         if (c !== 1) throw new Error('could not reach Arcade in the menu (cursor ' + c + ')');
         log('[PLAY] on Arcade after ' + Math.round((vnow() - st.tGo) / 100) / 10 + ' s');
