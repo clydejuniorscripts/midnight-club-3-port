@@ -1649,6 +1649,47 @@ void sub_00410202(void)
     sub_00410202_gen();
 }
 
+/* ── USB: a pending-request list that loops back on itself (the freeze, third look) ─────────
+ *
+ * Neither guard above fired in the freezes after them (2026-11-12, visits on live 6af52a88 and
+ * next 6af52d84): the timer thread's last stack write stays at the return from the TD-cleanup
+ * call (0x004102D8), so it is spinning in code that makes no calls after that -- the outer loop
+ * of sub_004103D4 (loc_004103FA..4104C4), which pops request nodes off the list at
+ * [this+0x42C] (next = node+0x24) until it is empty, moving some to a side list with no call at
+ * all. A node in that list twice makes a cycle, and popping never empties it.
+ * So the list is checked first (Floyd, bounded): a cycle is cut where it closes (that node's
+ * next set to 0), the pass then ends, and the cut is logged ([USB] ...). */
+extern void sub_004103D4_gen(void);
+void sub_004103D4(void)
+{
+    static unsigned s_cut;
+    uint32_t list = g_ecx;
+    if (ghost_va_ok(list) && ghost_va_ok(list + 0x42Cu)) {
+        uint32_t slow = MEM32(list + 0x42Cu), fast = slow, k;
+        int cycle = 0;
+        for (k = 0; k < 4096 && ghost_va_ok(fast) && ghost_va_ok(MEM32(fast + 0x24u)); k++) {
+            slow = MEM32(slow + 0x24u);
+            fast = MEM32(MEM32(fast + 0x24u) + 0x24u);
+            if (!fast || !ghost_va_ok(fast)) break;
+            if (slow == fast) { cycle = 1; break; }
+        }
+        if (cycle) {
+            /* where the cycle starts: from the head and the meeting point at the same pace */
+            uint32_t a = MEM32(list + 0x42Cu), b = slow, last;
+            for (k = 0; a != b && k < 4096; k++) { a = MEM32(a + 0x24u); b = MEM32(b + 0x24u); }
+            last = a;                                   /* go round to the node before the start */
+            for (k = 0; MEM32(last + 0x24u) != a && k < 4096; k++) last = MEM32(last + 0x24u);
+            if (MEM32(last + 0x24u) == a) {
+                MEM32(last + 0x24u) = 0;
+                if (s_cut++ < 20)
+                    fprintf(stderr, "[USB] pending-request list at %08X looped (node %08X back to %08X):"
+                            " cut there (%u)\n", list + 0x42Cu, last, a, s_cut);
+            }
+        }
+    }
+    sub_004103D4_gen();
+}
+
 /* ── Sound: the San Diego load's "wait until the bank's sounds have stopped", bounded ──────
  *
  * The owner's "glitchy sound" stall (2026-11-12): during the load the main thread loops in
