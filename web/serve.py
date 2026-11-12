@@ -65,7 +65,10 @@ async def isolate(request, handler):
                     resp.content_length or 0, "tunnel" if via_tunnel(request) else "local"))
     resp.headers["Cross-Origin-Opener-Policy"] = "same-origin"
     resp.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
-    resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    # /engine/, /js/, /gc/: the site (same site, another origin) pre-downloads these while the
+    # player is still on it (mc3-browser index.html "warm"), into the same browser cache the game
+    # tab then reads from. Same-site only; everything else stays same-origin.
+    resp.headers["Cross-Origin-Resource-Policy"] = "same-site" if request.path.startswith(("/engine/", "/js/", "/gc/")) else "same-origin"
     resp.headers.setdefault("Cache-Control", "no-cache")   # handlers may opt in to caching
     return resp
 
@@ -97,12 +100,12 @@ async def engine_json(request):
     # js: the engine's script under a versioned path too. As plain /mcdub3.js, Cloudflare
     # hands browsers a 4-hour lifetime for it, so after an update returning players kept
     # running the old script (and its old disc reader) for hours.
-    out = {"v": v, "wasm": f"/engine/{v}/mcdub3.bin", "size": size}
+    out = {"v": v, "wasm": f"/engine/{v}/engine.bin", "size": size}
     try:
         out["js"] = f"/js/{js_version(b)}/mcdub3.js"
     except OSError:
         pass
-    return web.json_response(out)
+    return _cars_cors(request, web.json_response(out))
 
 def js_version(b=None):
     p = (b or build) / "mcdub3.js"
@@ -164,7 +167,7 @@ def disc_info():
     """(version, {relative path: size}) of the extracted disc; saves are not part of it."""
     global _disc
     if _disc is None:
-        files, h = {}, hashlib.sha1(f"piece {CHUNK}\n".encode())
+        files, h = {}, hashlib.sha1(f"piece {CHUNK}\ncorp same-site\n".encode())
         if game.is_dir():
             for root, dirs, names in os.walk(game):
                 dirs[:] = sorted(d for d in dirs if not (pathlib.Path(root) == game and d in ("UDATA", "TDATA", "CACHE")))
@@ -273,7 +276,7 @@ async def boot_profile(request):
     # only pieces this disc really has; the version tells the page which URLs to ask for
     prof["chunks"] = [c for c in prof.get("chunks", []) if c[0] in files and c[1] * CHUNK < files[c[0]]]
     prof["v"], prof["cs"] = v, CHUNK
-    return web.json_response(prof)
+    return _cars_cors(request, web.json_response(prof))
 
 _patched_by_path = {}
 def patched_js(p):
@@ -474,6 +477,6 @@ app.router.add_post("/boot-log", boot_log)
 app.router.add_get("/dev/boots", dev_boots)
 app.router.add_get("/js/{v:[0-9a-f]+-[0-9a-f]+}/mcdub3.js", engine_js)
 app.router.add_get("/engine.json", engine_json)
-app.router.add_get("/engine/{v:[0-9a-f]+-[0-9a-f]+}/mcdub3.bin", engine_wasm)
+app.router.add_get("/engine/{v:[0-9a-f]+-[0-9a-f]+}/{name:(mcdub3|engine)\\.bin}", engine_wasm)
 print(f"serving http://localhost:{a.port}/  (game: {game}, disc version {disc_info()[0]}, {len(disc_info()[1])} files)", flush=True)
 web.run_app(app, port=a.port, print=None)
