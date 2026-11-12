@@ -2708,7 +2708,11 @@
           why = 'stuck on the ' + s + ' screen'; break;
         }
         await press(mc3h.Start); st.bootPresses++; (st.pressAt = st.pressAt || []).push(Math.round(vnow() - tFront));
-        const gap = st.bootGap || 150;   // 600 -> 150 ms (2026-11-11): the front end 24.9 -> 20.4 s, the profile screen most
+        // 600 -> 150 ms (2026-11-11): the front end 24.9 -> 20.4 s, the profile screen most. At least 4
+        // frames though: at ~2 fps (443 ms frames, 2026-11-12) a Start sent before the screen reading
+        // caught up landed on the main menu, opened Career and ended in the garage.
+        const fmsB = performance.now() - mc3frame.at < 4000 ? mc3frame.ms : 0;
+        const gap = Math.max(st.bootGap || 150, 4 * fmsB);
         for (let k = 0; k < gap / 100 && !st.mainBuilt; k++) await sl(100);
       }
       if (st.mainBuilt > 0) log('[BOOT] main menu after ' + Math.round((vnow() - (tFront || t0)) / 100) / 10 + ' s in the front end (' + st.bootPresses + ' presses of Start)');
