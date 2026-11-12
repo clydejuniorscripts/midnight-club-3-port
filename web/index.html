@@ -322,6 +322,9 @@
   // took the wait for a hang. The two short logos still play (the game doesn't let them
   // be skipped); the long intro film is cut as soon as the game accepts it.
   if (!('MC3_SKIP_MOVIES' in envFromUrl)) envFromUrl.MC3_SKIP_MOVIES = '1';
+  // A real stereo mix of the sound chip's channels (tools_fix_apu_downmix.py; owner, 2026-11-12: the old
+  // sum of every channel doubled the engine through the subwoofer channel). ?RECOMP_APU_STEREO_DOWNMIX=0 = old.
+  if (!('RECOMP_APU_STEREO_DOWNMIX' in envFromUrl)) envFromUrl.RECOMP_APU_STEREO_DOWNMIX = '1';
   // Low-end mode (owner, 2026-11-11, from the nfsu2.xyz forum: "a version for low-end PCs"): the
   // renderer's full-screen passes off (FXAA, sharpening) and plain texture filtering, and at most 4
   // other players' cars (car_max). ?LOW=1 / ?LOW=0, else the saved mc3.low ('1'/'0', the site's
