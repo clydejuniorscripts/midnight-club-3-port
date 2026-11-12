@@ -495,6 +495,17 @@ static void car_put_far(uint32_t veh)
 static void car_write(uint32_t veh, int slot)
 {
     int k;
+    /* the player has a real car (rc_frame): their borrowed traffic car stays out of sight. This
+     * write runs again after the game's own update of the car (sub_00079C30) and put it back on
+     * the player's spot every frame, so both cars were drawn, one inside the other (owner,
+     * 2026-11-12: "BotRico is spawning 2 cars"). The name tag goes by car_drawn, which the traffic
+     * car's draw set: the real car counts as drawn instead (no occlusion check for it yet). */
+    if (slot >= 0 && slot < MC3_CARS && s_ghosts.rc_slot[slot]) {
+        car_put_far(veh);
+        car_tell_level(veh);
+        s_ghosts.car_drawn[slot] = s_ghosts.car_frames;
+        return;
+    }
     if (!s_ghosts.car_solid) {
         car_put_far(veh);
         car_tell_level(veh);
