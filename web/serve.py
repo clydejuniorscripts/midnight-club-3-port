@@ -68,7 +68,9 @@ async def isolate(request, handler):
     # /engine/, /js/, /gc/: the site (same site, another origin) pre-downloads these while the
     # player is still on it (mc3-browser index.html "warm"), into the same browser cache the game
     # tab then reads from. Same-site only; everything else stays same-origin.
-    resp.headers["Cross-Origin-Resource-Policy"] = "same-site" if request.path.startswith(("/engine/", "/js/", "/gc/")) else "same-origin"
+    # "/" too: the site (dubedition.xyz) starts the game page in a frame behind its own page once the
+    # player has a username (?PRELOAD=1), so the game's start happens before Play Online.
+    resp.headers["Cross-Origin-Resource-Policy"] = "same-site" if (request.path == "/" or request.path.startswith(("/engine/", "/js/", "/gc/"))) else "same-origin"
     resp.headers.setdefault("Cache-Control", "no-cache")   # handlers may opt in to caching
     return resp
 
