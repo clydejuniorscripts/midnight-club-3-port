@@ -2152,7 +2152,11 @@
             if (r.ev === 'enter') entered = true;
             if (r.ev === 'main') {                       // the main menu was just built
               st.mainVA = va; st.mainBuilt++; st.mainActive = true;
-              if (!st.busy) st.online = false;           // back at the menu: not online any more
+              // back at the menu: not online any more -- but only on the front end itself (mode 3).
+              // A trip to the garage or a shop from free-roam builds menus too (modes 2/5), and
+              // clearing it there made the player stop sending: invisible to everyone after buying
+              // a car (owner, 2026-11-12; positions need st.online since ab7cd30).
+              if (!st.busy && mc3h.mode() === 3) st.online = false;
             }
           }
           break;
