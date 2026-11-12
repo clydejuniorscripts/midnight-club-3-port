@@ -60,6 +60,7 @@
   #joining { position:absolute; inset:0; z-index:26; display:none; align-items:center; justify-content:center;
              background:#000; transition:opacity .6s; }
   #joining.on { display:flex; }
+  #boothands { margin-top:10px; text-align:center; color:var(--amber); font-size:12px; }
   /* In-game reloads (Restart Cruise, Go to Garage, ...): the game's loading loop runs behind a
      black screen; this card says it is loading (shown while the table's ls_active is set). */
   #reloading { position:absolute; inset:0; z-index:25; display:none; align-items:center; justify-content:center;
@@ -86,6 +87,10 @@
                     background-size:200% 100%; animation:bootshine 1.6s linear infinite; }
   @media (prefers-reduced-motion: reduce) { #joining .bar i { animation:none; } }
   #joining .note { margin-top:12px; min-height:2.8em; text-align:center; color:var(--dim); font-size:13px; }
+  /* the "no need to press anything" line: also in the slim strip (the game drives its own menus) */
+  #joining .hands { margin-top:8px; text-align:center; color:var(--amber); font-size:12px; }
+  #joining.slim .hands { margin-top:6px; font-size:11px; }
+  #joining.fail .hands { display:none; }
   #joining.fail .bar i { background:#b4432f; animation:none; }
   /* Play Online shows the game's own screens (owner, 2026-11-12: "i rather them see that than
      black screen with loading bar"): the card is a strip at the top over the menus being driven. */
@@ -115,6 +120,7 @@
         <div id="bootrow"><span id="bootphase">Getting the game ready…</span><span id="bootpct">0%</span></div>
         <div id="bootbar"><i></i></div>
         <div id="bootnote"></div>
+        <div id="boothands" hidden></div>
       </div>
     </div>
     <div id="reloading" role="status" aria-live="polite">
@@ -129,6 +135,7 @@
         <div class="row"><span id="joinphase">Joining online…</span><b id="joincity">San Diego</b></div>
         <div class="bar"><i></i></div>
         <div class="note" id="joinnote">Getting you into free-roam with everyone online.</div>
+        <div class="hands">No need to click or press anything — the game takes you into free-roam by itself.</div>
       </div>
     </div>
     <div id="disc">
@@ -380,7 +387,8 @@
     const phaseEl = document.getElementById('bootphase'), pctEl = document.getElementById('bootpct');
     const noteEl = document.getElementById('bootnote');
     const ONLINE_ONE_BAR = new URLSearchParams(location.search).get('PLAY_ONLINE') === '1';
-    if (ONLINE_ONE_BAR) { const s = document.querySelector('#boottitle span'); if (s) s.textContent = 'PLAY ONLINE'; }
+    if (ONLINE_ONE_BAR) { const s = document.querySelector('#boottitle span'); if (s) s.textContent = 'PLAY ONLINE';
+      const hd = document.getElementById('boothands'); if (hd) { hd.textContent = 'No need to click or press anything — the game takes you into free-roam by itself.'; hd.hidden = false; } }   // the game drives itself in
     const EXPECT = 6e6;                   // bytes the game has read by the time its main menu shows (measured: 5.9-8 MB)
     const st = { phase: 'engine', eng: 0, engTotal: 0, tPhase: performance.now(), t0: performance.now(),
                  reads: 0, bytes: 0, flips: 0, pct: 0, done: false, failed: null, lastMove: performance.now(), marks: {} };
