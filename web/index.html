@@ -1679,7 +1679,12 @@
     // ── Name tags in the world ──────────────────────────────────────────────
     // Over the picture, where each other player is: flag, crew, name and distance. The
     // tag sits over the player's car where the engine has given them one (carOf), else it
-    // marks the spot. It is projected through the game's own chase camera: a 3x4 matrix in the
+    // marks the spot. Engines from 2026-11-12 (table v10) project it themselves through the
+    // game's own view and projection, captured when the game builds the main view's projection
+    // (minimap_ghosts.inc.c tag_view; the approach is Leandro Dettmer's mc3-web, roam_tags.c, MIT):
+    // each car slot's point over its roof as u, v on the picture, from the same frame as the
+    // car, so the tag stays on the car at any distance and camera; players with no car yet go
+    // through the same matrices (engProject). Older engines: the game's own chase camera: a 3x4 matrix in the
     // heap (right, up, back rows, then its position, like a car's) that sits ~6 m behind and
     // 1.7 m above the local car with the car's heading, lagging it in turns. Its address
     // changes every run, so it is looked for by that shape (findCam) and looked for again if
@@ -1717,6 +1722,29 @@
         if (!(m[6] * bx + m[8] * bz > 0.8) || !camFits(m)) continue;
         camVA = (((i - 9) << 2) - b) >>> 0; return;
       }
+    }
+    // The engine's capture (table v10, +5484): { seq, r: renderer frames done then, view, proj,
+    // scr: Map carKey -> [u, v, depth] } or null on older engines / before the first capture.
+    function engCam() {
+      const p = table(); if (!p) return null;
+      const u = new Uint32Array(wasmMemory.buffer), f = new Float32Array(wasmMemory.buffer), i = p >>> 2;
+      if (u[i] < 10) return null;
+      const seq = u[i + 1371]; if (!seq) return null;
+      const scr = new Map();
+      for (let k = 0; k < 8; k++) { const t = i + 1409 + k * 4; if (u[t + 3]) scr.set(u[t + 3], [f[t], f[t + 1], f[t + 2]]); }
+      const view = Float32Array.from(f.subarray(i + 1375, i + 1391)), proj = Float32Array.from(f.subarray(i + 1391, i + 1407));
+      if (u[i + 1371] !== seq) return null;                    // rewritten while read: next time
+      const r = u[i + 1372], rc = renderCount();
+      if (rc >= 0 && ((rc - r) >>> 0) > 30) return null;        // no capture for a while (another camera): the old way
+      return { seq, r, view, proj, scr };
+    }
+    // world point -> [u, v, depth] on the picture through the engine's matrices, or null (behind)
+    function engProject(e, x, y, z) {
+      const V = e.view, P = e.proj, ex = [0, 0, 0, 0], c = [0, 0, 0, 0], p = [x, y, z, 1];
+      for (let j = 0; j < 4; j++) for (let k = 0; k < 4; k++) ex[j] += p[k] * V[4 * k + j];
+      for (let j = 0; j < 4; j++) for (let k = 0; k < 4; k++) c[j] += ex[k] * P[4 * k + j];
+      if (!(c[3] > 0.5)) return null;
+      return [0.5 + 0.5 * c[0] / c[3], 0.5 - 0.5 * c[1] / c[3], c[3]];
     }
     // world point -> picture: [sx, sy, depth] or null (behind the camera / no camera)
     function camProject(m, x, y, z, ox, oy, w, h) {
@@ -1770,16 +1798,17 @@
       const e = Math.max(0, Math.min(0.35, (now - o.t) / 1000));
       return [o.x + (o.vx || 0) * e, o.y, o.z + (o.vz || 0) * e];
     }
-    function tagSnap(cam, now) {
-      const last = tagSnaps[tagSnaps.length - 1];
-      if (last && last.seq === selfSeq) return;
+    function tagSnap(cam, now, eng) {
+      const last = tagSnaps[tagSnaps.length - 1], seq = eng ? 'e' + eng.seq : selfSeq;
+      if (last && last.seq === seq) return;
       const cars = new Map(), hidden = new Set(), px = selfPos[0], pz = selfPos[2], near2 = (TAG_NEAR + 60) ** 2;
       for (const [id, o] of others)                            // only those near enough for a tag
         if (now - o.t <= GONE_MS && ((o.x - px) ** 2 + (o.z - pz) ** 2 < near2 || rankOf(styleOf(id)) === 0)) {
           cars.set(id, tagPos(id, o, now));
           if (carSeen(id) === false) hidden.add(id);           // the game culled the car: behind a wall
         }
-      tagSnaps.push({ seq: selfSeq, r: renderCount(), t: now, cam: cam ? Float32Array.from(cam) : null, self: selfPos.slice(), cars, hidden });
+      // with the engine's capture, the frame it was taken in (its r: the renderer's count then)
+      tagSnaps.push({ seq, r: eng ? eng.r : renderCount(), t: now, cam: cam ? Float32Array.from(cam) : null, eng, self: selfPos.slice(), cars, hidden });
       while (tagSnaps.length > 8) tagSnaps.shift();
     }
     // the snapshot that is on screen: the newest one the renderer has finished TAG_PAST frames
@@ -1829,10 +1858,13 @@
         const ox = (W - w) / 2, oy = (H - h) / 2, f = (h / 2) / Math.tan(tagCam.fov * Math.PI / 360);
         let rx = selfFwd[0], rz = selfFwd[1]; const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;   // this row points out of the car's back
         const now = performance.now();
-        let camLive = camAt(camVA); if (!camFits(camLive)) { camVA = 0; camLive = null; findCam(); camLive = camAt(camVA); if (!camFits(camLive)) camLive = null; }
-        tagSnap(camLive, now);
+        const eng = engCam();                                  // the game's own view (engines from 2026-11-12)
+        let camLive = null;
+        if (!eng) { camLive = camAt(camVA); if (!camFits(camLive)) { camVA = 0; camLive = null; findCam(); camLive = camAt(camVA); if (!camFits(camLive)) camLive = null; } }
+        if (eng && tagSnaps.length && !tagSnaps[tagSnaps.length - 1].eng) tagSnaps.length = 0;   // engine took over: no mixing
+        tagSnap(camLive, now, eng);
         const snap = tagShown();                               // the game frame on screen
-        const cam = snap.cam, sp = snap.self;
+        const cam = snap.cam, sp = snap.self, se = snap.eng;
         const hideNames = !!(window.mc3social && mc3social.hideNames), want = [];
         for (const [id, o] of others) {
           if (now - o.t > GONE_MS) continue;
@@ -1845,7 +1877,10 @@
           if (rank > 0 && dist > 25 && behindBlock(sp, pos)) continue; // a city block between: no tag through walls (friends keep theirs)
           const car = pos;
           let sx, sy;
-          if (cam) {                                           // through the game's own camera
+          if (se) {                                            // the engine's projection, same frame as the car
+            const pr = se.scr.get(carKey(id)) || (carOf(id) ? null : engProject(se, pos[0], pos[1] + tagCam.head, pos[2]));
+            if (!pr) continue; sx = ox + pr[0] * w; sy = oy + pr[1] * h;
+          } else if (cam) {                                    // through the game's own camera (found in the heap)
             const pr = camProject(cam, pos[0], pos[1] + tagCam.head, pos[2], ox, oy, w, h);
             if (!pr) continue; sx = pr[0]; sy = pr[1];
           } else {

@@ -162,9 +162,28 @@ static struct mc3_ghost_table {
     uint32_t pl_marker;     /* +5460 the page, tests: 1 = the old two-arrow marker instead of the game's icon */
     uint32_t pl_uv[4];      /* +5464 the page, tests: the icon's texture rect in 1/256 units (0 0 0 0 = 0 0 256 256) */
     uint32_t pl_tex_last;   /* +5480 the last icon texture bound (diagnosis; 0 = none found) */
-} s_ghosts = { .version = 9, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
+    /* -- version 10: name tags through the game's own camera (tag_view, below) -- */
+    uint32_t tag_seq;       /* +5484 bumps after each main-view capture (written last) */
+    uint32_t tag_frame;     /* +5488 frames the renderer had finished when it was taken (this
+                             *       picture is on screen once the count is past it) */
+    uint32_t tag_vpw, tag_vph; /* +5492 the main viewport's width and height (pixels) */
+    float    tag_view[16];  /* +5500 the view matrix (world -> camera, D3D row vectors) */
+    float    tag_proj[16];  /* +5564 the main view's projection: clip = (p, 1) * view * proj,
+                             *       picture u = .5 + .5 x/w, v = .5 - .5 y/w */
+    float    tag_head;      /* +5628 the page: a tag's point over a traffic car's origin (0 = 1.35) */
+    float    tag_lift;      /* +5632 the page: ... and over a real car's roof (its model's top; 0 = 0.25) */
+    struct mc3_tag { float u, v, w; uint32_t id; } tag[MC3_CARS];   /* +5636 car slot k's tag point
+                             *       on the picture (u, v 0..1, w its depth; id 0 = none or behind) */
+    uint32_t tag_calls;     /* +5764 projection builds seen (diagnosis) */
+    uint32_t tag_from;      /* +5768 the main view's caller (diagnosis) */
+    float    tag_top;       /* +5772 the last real car's model top (diagnosis; 0 = not read) */
+} s_ghosts = { .version = 10, .cars_on = 1, .cars_same_model = 1, .car_yoff = -0.2f, .car_rin = 300.0f, .car_rout = 340.0f,
                .car_omega = 10.0f };
 
+_Static_assert(__builtin_offsetof(struct mc3_ghost_table, pl_tex_last) == 5480, "the page reads fixed offsets");
+_Static_assert(__builtin_offsetof(struct mc3_ghost_table, tag_seq) == 5484 &&
+               __builtin_offsetof(struct mc3_ghost_table, tag[0]) == 5636 &&
+               __builtin_offsetof(struct mc3_ghost_table, tag_top) == 5772, "the page reads fixed offsets");
 EMSCRIPTEN_KEEPALIVE void *web_ghost_table(void) { return &s_ghosts; }
 /* the loading-screen loop starts (1) / ends (0); called from sub_0001B500's wrapper */
 static void rc_drop_all(void);   /* real cars out of the level before it is torn down (below) */
@@ -2035,6 +2054,97 @@ void sub_001EF3F0(void)
         s_n = 0; s_entry = 0;
     }
     sub_001EF3F0_gen();
+}
+
+/* ── Name tags through the game's own camera (2026-11-12) ────────────────────────────────
+ *
+ * The approach is Leandro Dettmer's (mc3-web, src/games/remix/roam_tags.c, MIT, Copyright (c)
+ * 2026 Leandro Dettmer, 2026 Laure Ladastra): read the view and the projection the game itself
+ * builds for the main view, and put the point over each remote car through them. Their Remix
+ * addresses, found again in the DUB Edition:
+ *  - the camera applies itself with sub_002A4530 / sub_002A4560 (matrix): the camera matrix into
+ *    0x51A3C0 and its inverse, the view (world -> camera, D3D row vectors), into 0x51A2B8, handed
+ *    to D3D as transform 0 (Remix sub_002D3DA0, 0x559758);
+ *  - then the viewport's projection: sub_002A5110 (thiscall on the viewport; fov in degrees,
+ *    aspect, near, far; ret 0x10) writes the 4x4 at vp+4 (w = -view z), fov at +0x178, the D3D
+ *    viewport X Y W H at +0x160 (Remix sub_002D4AE0);
+ *  - the camera classes call it from sub_00120D80 (ret 0x00120DAA) and sub_00120F90 (0x00120FD7,
+ *    0x00120FF6) -- the same offsets in the function as the Remix's 0x13853A / 0x13879F / 0x1387BE.
+ *    Of those, the biggest viewport is the picture (the mirror and the minimap's are smaller).
+ * Each car slot's point is projected right there, in the same frame as the camera, so the tag
+ * cannot drift from the car; the matrices go to the page too, for players with no car yet. A
+ * real car's point is its model's top (the bounds chain of roam_tags.c, checked for sense) plus
+ * tag_lift; a borrowed traffic car's, its origin plus tag_head. */
+extern void sub_002A5110_gen(void);
+static int tag_proj(const float *vw, const float *pr, float x, float y, float z, struct mc3_tag *t)
+{
+    float p[4] = { x, y, z, 1.0f }, e[4], c[4];
+    int i, j;
+    for (j = 0; j < 4; j++) for (e[j] = 0.0f, i = 0; i < 4; i++) e[j] += p[i] * vw[4 * i + j];
+    for (j = 0; j < 4; j++) for (c[j] = 0.0f, i = 0; i < 4; i++) c[j] += e[i] * pr[4 * i + j];
+    if (!(c[3] > 0.5f)) return 0;                      /* behind the camera, or at it */
+    t->u = 0.5f + 0.5f * c[0] / c[3];
+    t->v = 0.5f - 0.5f * c[1] / c[3];
+    t->w = c[3];
+    return 1;
+}
+static float tag_model_top(uint32_t car)               /* a real car's model top over its origin, 0 = unknown */
+{
+    uint32_t b;
+    float top;
+    if (!ghost_va_ok(b = MEM32(car + 4u)) || !ghost_va_ok(b = MEM32(b + 8u)) || !ghost_va_ok(b = MEM32(b + 4u)) ||
+        !ghost_va_ok(b = MEM32(b + 0x1Cu)) || !ghost_va_ok(b = MEM32(b + 4u)) || !ghost_va_ok(b = MEM32(b + 0xCu)))
+        return 0.0f;
+    top = MEMF(b + 0x18u);
+    return top > 0.4f && top < 4.0f ? top : 0.0f;
+}
+static void tag_view(uint32_t vp, uint32_t ret)
+{
+    static uint32_t best, best_frame;
+    static int said;
+    uint32_t area, frame = nv2a_gl_frame_count(), k;
+    float vw[16], pr[16], head, lift;
+    s_ghosts.tag_calls++;
+    if (ret != 0x00120DAAu && ret != 0x00120FD7u && ret != 0x00120FF6u) return;   /* not a camera applying itself */
+    if (!ghost_va_ok(vp)) return;
+    area = MEM32(vp + 0x168u) * MEM32(vp + 0x16Cu);
+    if (area < best && frame - best_frame < 8u) return;   /* a smaller view this frame: the mirror */
+    best = area; best_frame = frame;
+    for (k = 0; k < 16; k++) { vw[k] = MEMF(0x0051A2B8u + 4u * k); pr[k] = MEMF(vp + 4u + 4u * k); }
+    head = s_ghosts.tag_head > 0.0f ? s_ghosts.tag_head : 1.35f;
+    lift = s_ghosts.tag_lift > 0.0f ? s_ghosts.tag_lift : 0.25f;
+    for (k = 0; k < MC3_CARS; k++) {
+        const struct mc3_car *c = &s_ghosts.car[k];
+        struct mc3_tag t = { 0.0f, 0.0f, 0.0f, 0u };
+        uint32_t car = s_ghosts.rc_slot[k];
+        int ok;
+        if (!c->veh || !c->id) { s_ghosts.tag[k].id = 0; continue; }
+        if (car && ghost_va_ok(car)) {
+            float top = tag_model_top(car);
+            if (top > 0.0f) s_ghosts.tag_top = top;
+            ok = tag_proj(vw, pr, MEMF(car + 0xC4u), MEMF(car + 0xC8u) + (top > 0.0f ? top + lift : head), MEMF(car + 0xCCu), &t);
+        } else
+            ok = tag_proj(vw, pr, c->x, c->y + head, c->z, &t);
+        t.id = ok ? c->id : 0u;
+        s_ghosts.tag[k] = t;
+    }
+    memcpy(s_ghosts.tag_view, vw, sizeof vw);
+    memcpy(s_ghosts.tag_proj, pr, sizeof pr);
+    s_ghosts.tag_vpw = MEM32(vp + 0x168u); s_ghosts.tag_vph = MEM32(vp + 0x16Cu);
+    s_ghosts.tag_from = ret;
+    s_ghosts.tag_frame = frame;
+    s_ghosts.tag_seq++;
+    if (!said) {
+        said = 1;
+        fprintf(stderr, "[TAGS] main view from %08X, viewport %ux%u, fov %.1f\n", (unsigned)ret,
+                (unsigned)MEM32(vp + 0x168u), (unsigned)MEM32(vp + 0x16Cu), MEMF(vp + 0x178u));
+    }
+}
+void sub_002A5110(void)
+{
+    uint32_t vp = g_ecx, ret = MEM32(g_esp);
+    sub_002A5110_gen();                  /* builds the projection; pops its four arguments */
+    tag_view(vp, ret);
 }
 
 /* <<< mc3-web-port: minimap ghosts */
