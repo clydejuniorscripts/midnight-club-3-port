@@ -942,7 +942,8 @@
       h += '<div class="row">' + (cars.length > 1 ? '<select id="sxCar" style="flex:1;min-width:0">' + cars.map(c => '<option value="' + esc(c) + '"' + (carLabel(c) === carLabel(cur) ? ' selected' : '') + '>' + esc(carLabel(c)) + '</option>').join('') + '</select>' +
            '<button data-op="cchg"' + (carBusy ? ' disabled' : '') + '>Change</button>' : '') +
            '<button data-op="cnext"' + (carBusy ? ' disabled' : '') + '>Next car</button></div>';
-      h += '<div class="dim">Takes about 15 seconds: the game restarts your cruise in the same city, still online.</div>';
+      h += '<div class="dim">Takes about 15 seconds: the game restarts your cruise in the same city, still online.' +
+           (cars.length < 3 ? ' Your other cars show up in the list as Next car steps through them.' : '') + '</div>';
       if (carBusy) h += '<div class="note">Changing car…</div>';
       else if (carMsg) h += '<div class="note' + (carErr ? ' err' : '') + '">' + esc(carMsg) + '</div>';
       return h;
