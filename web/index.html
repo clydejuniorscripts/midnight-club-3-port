@@ -1262,6 +1262,11 @@
     // driving: game mode 0 -- or 1, which is what it reports after a trip to the garage (owner, 2026-11-11:
     // back from the garage, friends still on the map but gone from the game: the page had stopped sending them)
     const inRoam = () => { const m = mc3h.mode(); if (m === 3) sawFront = true; return sawFront && (m === 0 || m === 1); };
+    // Online = free-roam entered through Play Online (mc3menu.st.online: set by Play Online, cleared
+    // when the main menu comes back). Free-roam started from the game's own menus (Arcade, Career) is
+    // offline: no other players, no position frames -- that start has its own city, traffic and
+    // weather, and isn't in the right city's room (owner, 2026-11-12).
+    const onlineRoam = () => inRoam() && !!(window.mc3menu && mc3menu.st && mc3menu.st.online);
     // The corner minimap overlay is off by default: the game draws its own minimap while
     // driving, and a second map on top of it is clutter. ?RADAR=1 turns the overlay back on.
     // Other players are still on the full map (press M).
@@ -1530,7 +1535,7 @@
       if (seq !== selfSeq) { selfSeq = seq; selfAt = performance.now(); selfPos = [f[i + 4], f[i + 5], f[i + 6]]; selfFwd = [f[i + 7], f[i + 9]]; }
       // a System Link race (mc3social.race, mode 'link', counting down or racing): the game draws the
       // other racers itself, so no ghosts on top of them; a race run as ghosts in free roam keeps them
-      const now = performance.now(), online = !!mc3net.room && inRoam() && !raceLink();
+      const now = performance.now(), online = !!mc3net.room && onlineRoam() && !raceLink();
       let n = 0;
       // more players than the engine's table holds (GMAX): the nearest ones (a 200-bot stress
       // test sent the first 16 heard, wherever they were, and left nearby players without an
@@ -1792,7 +1797,7 @@
     }
     function drawTags() {
       const seen = new Set();
-      if (selfLive() && selfFwd && !!mc3net.room && inRoam() && !mapOpen && !raceLink()) {
+      if (selfLive() && selfFwd && !!mc3net.room && onlineRoam() && !mapOpen && !raceLink()) {
         const cvs = document.getElementById('canvas'), W = cvs.clientWidth, H = cvs.clientHeight;
         const ar = (cvs.width || 1280) / (cvs.height || 720);
         let w = W, h = W / ar; if (h > H) { h = H; w = H * ar; }          // the picture inside the letterbox
@@ -1868,7 +1873,7 @@
     const velHist = [];
     function send() {
       const eng = selfLive();
-      if ((!carVA && !eng) || !mc3net.room || !inRoam()) return;
+      if ((!carVA && !eng) || !mc3net.room || !onlineRoam()) return;
       const p = eng ? selfPos.slice() : mc3h.vec(carVA);
       if (!p || !Number.isFinite(p[0]) || Math.abs(p[0]) > 2e5) return;
       if (rawPos) {
@@ -1958,7 +1963,7 @@
       engineSync();
       drawTags();
       if (mapOpen) drawFull();
-      const online = !!mc3net.room && inRoam();
+      const online = !!mc3net.room && onlineRoam();
       showRadar(online && RADAR);
       if (!online || !RADAR) return;
       ctx.clearRect(0, 0, 220, 220);
@@ -3045,23 +3050,32 @@
              raceStart,     // sameCourse: true only on an engine with the seed hook (race_seed.inc.c); else each player's own course
              setCity, get cities() { return CITIES.map(c => c.name); },   // Play Online's city: setCity('atlanta'); st.city once driving
              get cars() { return st.cars || []; },     // the cars Arcade offered (names, in menu order)
-             raceOptions };                          // {modes, cities, tracks, measured}: what this player's Arcade offers
+             raceOptions,                            // {modes, cities, tracks, measured}: what this player's Arcade offers
+             get online() { return !!st.online; } };  // in free-roam through Play Online (else offline: see mc3ghost onlineRoam)
   })();
 
   // ── Who the player is, from the site: ?NAME=, ?FLAG= (ISO 3166 two letters), ?CREW= ──
-  // Picked on dubedition.xyz before Play Online. When present they win over what this browser
-  // had: mc3ghost stores them (localStorage mc3.name / mc3.flag / mc3.crew) and cleans them
-  // (name and crew: up to 10 of A-Z a-z 0-9 _ space; an empty or bad FLAG/CREW clears it).
+  // Picked on dubedition.xyz before Play Online. The site sends them on every launch, so a value
+  // is taken only when it differs from what the site sent last time (localStorage mc3.site.<k>):
+  // a change made on the site's card comes through, but a name or flag changed in the game's M
+  // panel isn't put back by the next launch (owner, 2026-11-12). The crew is the player's real
+  // crew (social.js, the relay): ?CREW= only asks to join that crew when it changed on the site.
   (function () {
     const q = new URLSearchParams(location.search), g = window.mc3ghost;
     if (!g) return;
+    const taken = [];
+    const fromSite = (k, v, apply) => {
+      if (v == null) return;
+      let last = null; try { last = localStorage.getItem('mc3.site.' + k); } catch (_) {}
+      if (last === v) return;
+      try { localStorage.setItem('mc3.site.' + k, v); } catch (_) {}
+      apply(v); taken.push(k);
+    };
     try {
-      const name = q.get('NAME'), flag = q.get('FLAG'), crew = q.get('CREW');
-      if (name != null && name.trim()) g.setName(name.trim());
-      if (flag != null) g.setFlag(flag);
-      if (crew != null) g.setCrew(crew);
-      if (name != null || flag != null || crew != null) log('[PLAY] from the site: ' + JSON.stringify(g.me));
-    } catch (e) { log('[PLAY] NAME/FLAG/CREW: ' + (e && e.message || e)); }
+      fromSite('name', q.get('NAME'), v => { if (v.trim()) g.setName(v.trim()); });
+      fromSite('flag', q.get('FLAG'), v => g.setFlag(v));
+      if (taken.length) log('[PLAY] from the site (' + taken.join(', ') + '): ' + JSON.stringify(g.me));
+    } catch (e) { log('[PLAY] NAME/FLAG: ' + (e && e.message || e)); }
   })();
 
   // ── Saves: download, import, automatic backups ────────────────────────────

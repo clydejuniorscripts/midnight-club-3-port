@@ -19,6 +19,9 @@
   const Q = new URLSearchParams(location.search);
   const lsGet = k => { try { return localStorage.getItem(k) || ''; } catch (_) { return ''; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} };
+  // ?CREW= from the site, only when it differs from what the site sent last time (mc3.site.crew)
+  const siteCrew = (() => { const v = Q.get('CREW'); if (v == null) return null; const last = lsGet('mc3.site.crew'); lsSet('mc3.site.crew', v);
+                            const c = v.replace(/[^A-Za-z0-9_ ]/g, '').trim().slice(0, 10); return v !== last && c ? c : null; })();
   const hex = n => { const a = new Uint8Array(n); crypto.getRandomValues(a); return Array.from(a, b => b.toString(16).padStart(2, '0')).join(''); };
 
   // ── Identity: a player id and its secret, kept in this browser ─────────────────────
@@ -155,7 +158,7 @@
       }
     }
     // ?CREW= from the site: join that crew if this player isn't in one (it must be open)
-    let wantCrew = (Q.get('CREW') || '').replace(/[^A-Za-z0-9_ ]/g, '').trim().slice(0, 10) || null;
+    let wantCrew = siteCrew;
     function crewOp(op, a) { return say(Object.assign({ t: 'crew', op }, a || {})); }
 
     // ── Chat ──────────────────────────────────────────────────────────────────────────
@@ -287,7 +290,9 @@
       if (panelMin) { panel.classList.add('min'); panel.innerHTML = '<button data-op="punfold" title="Open the social panel">◂ SOCIAL' +
         ((friends.in || []).length + (me && me.invites ? me.invites.length : 0) ? ' •' : '') + '</button>'; return; }
       panel.classList.remove('min');
-      let h = '<button data-op="pfold" title="Fold the panel away" style="float:right;padding:1px 7px">▸</button><h3>NAME</h3>';
+      let h = (offlineInGame() ? '<div class="note err" style="margin-bottom:8px">Offline: this drive was started from the game&#39;s own menus. ' +
+               'Other players only show up when you come in through <b>Play Online</b>. Chat, friends and crews still work.</div>' : '') +
+              '<button data-op="pfold" title="Fold the panel away" style="float:right;padding:1px 7px">▸</button><h3>NAME</h3>';
       const gname = ghost.me.name;
       if (me && me.claimed && me.claimed === gname) h += '<div class="row"><b>' + esc(gname) + '</b><span style="color:#7dffa0">✓ claimed: only you can use it</span><button data-op="unclaim">Let go</button></div>';
       else if (nameNote) h += '<div class="note err">' + esc(nameNote) + '</div>';
@@ -849,9 +854,13 @@
     const baseOf = r => String(r || 'mc3').replace(/-(atlanta|detroit)$/, '');
     const roomFor = (base, city) => base + (city && city !== 'sd' ? '-' + city : '');
     let roomBase = baseOf(net.room || Q.get('ROOM') || 'mc3'), cityShown = '';
+    // the game running but not online: free-roam started from its own menus (see index.html onlineRoam)
+    const offlineInGame = () => { try { return typeof running !== 'undefined' && running && !!window.mc3menu && mc3menu.online === false &&
+                                                 !!(ghost.engine && ghost.engine.live); } catch (_) { return false; } };   // driving, but not online
+    S.offline = offlineInGame;
     setInterval(() => {
       const here = net.room || '', c = cityNow();
-      if (!c || here.startsWith('race-')) return;
+      if (!c || here.startsWith('race-') || offlineInGame()) return;
       const want = roomFor(roomBase, c);
       if (here !== want) {
         if (myLobby && myLobby.state === 'open') say({ t: 'lobby', op: 'leave' });
