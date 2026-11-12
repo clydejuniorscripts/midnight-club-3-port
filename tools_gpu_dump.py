@@ -56,8 +56,40 @@ static void bridge_KeRemoveQueueDpc(void)
     uint32_t dpc = STACK_ARG(0);""")
     print('dpc step applied')
 
+def apu_step():
+    """Step 3: the APU too -- FECTL (trapped?), ISTS, IEN, and the raised interrupt lines. The
+    San Diego load's sound wait spins while DirectSound reports the APU front end trapped
+    (2026-11-12); this says whether its interrupt is raised, masked or never serviced."""
+    global t2
+    pq = os.path.expanduser('~/mc3-web/xboxrecomp/src/apu/apu_query.c')
+    tq = open(pq).read()
+    if 'mcpx_apu_dump' not in tq:
+        tq += """
+/* For the [FREEZE] thread dump (tools_gpu_dump.py step 3). */
+extern uint32_t xbox_irq_lines(void);
+void mcpx_apu_dump(void)
+{
+    if (!g_state)
+        return;
+    fprintf(stderr, "[THREADS] apu: FECTL %08X%s ISTS %08X IEN %08X, irq lines %08X\\n",
+            g_state->regs[NV_PAPU_FECTL], mcpx_apu_fe_trapped() ? " (TRAPPED/HALTED)" : "",
+            g_state->regs[NV_PAPU_ISTS], g_state->regs[NV_PAPU_IEN], xbox_irq_lines());
+}
+"""
+        if '#include <stdio.h>' not in tq:
+            tq = '#include <stdio.h>\n' + tq
+        open(pq, 'w').write(tq)
+    if 'mcpx_apu_dump' not in t2:
+        t2 = rep(t2, """    {   /* and the GPU executor (tools_gpu_dump.py) */""", """    {   /* the APU (tools_gpu_dump.py step 3) */
+        extern void mcpx_apu_dump(void) __attribute__((weak));
+        if (mcpx_apu_dump) mcpx_apu_dump();
+    }
+    {   /* and the GPU executor (tools_gpu_dump.py) */""")
+    print('apu step applied')
+
 if 'nv2a_pb_exec_dump' in t1:
     dpc_step()
+    apu_step()
     open(p2, 'w').write(t2)
     print('already applied (step 1)'); sys.exit(0)
 
@@ -110,5 +142,6 @@ t2 = rep(t2, """    fprintf(stderr, "[THREADS] %d threads\\n", n);""", """    { 
     }
     fprintf(stderr, "[THREADS] %d threads\\n", n);""")
 dpc_step()
+apu_step()
 open(p1, 'w').write(t1); open(p2, 'w').write(t2)
 print('applied')

@@ -1609,4 +1609,82 @@ void sub_00410234(void)
     }
     sub_00410234_gen();
 }
+
+/* ── USB: the transfer cleanup's walk, stopped at the endpoint's tail (inside the loop) ──────
+ *
+ * The check before sub_00410234 (above) never fired, yet the freeze kept coming (caught again
+ * 2026-11-12 on live 6af51be8): the chain is fine when the routine starts and breaks while its
+ * loop runs -- the stack showed the loop on a "TD" at guest physical 0 (a NextTD holding a
+ * virtual pointer: a TD already freed and reused). The loop (loc_004102C2..4102EF) calls
+ * sub_00410202 (statistics only; edx = the endpoint) once per TD with esi = the next TD it will
+ * visit and bl = the current TD's "last" flag (TD+0x1C & 2); it goes on while bl is 0, and its
+ * exit test also takes a next TD whose +0x1E is 2 when [ebp-1] is 0. So here, if the walk is
+ * about to go on to the tail, to 0, to something that is not a physical address, or after 64
+ * TDs: send it to the endpoint's tail and make the exit test true there. The driver's own exit
+ * code then sets HeadP to that TD (+0x10 holds its physical address): the endpoint is empty. */
+extern void sub_00410202_gen(void);
+void sub_00410202(void)
+{
+    static uint32_t s_frame, s_n;
+    static unsigned s_fixed;
+    if (MEM32(g_esp) == 0x004102D8u && !(g_ebx & 2u)) {
+        uint32_t base = MEM32(0x529F80u), ed = g_edx, next = g_esi, tail, bad = 0;
+        if (g_ebp != s_frame) { s_frame = g_ebp; s_n = 0; }
+        if (ghost_va_ok(ed) && ghost_va_ok(g_ebp)) {
+            tail = MEM32(ed + 4u) & ~0xFu;
+            if (++s_n > 64 || next == 0 || (next & 0xFu) || next >= 0x08000000u || next == tail)
+                bad = 1;
+            if (bad && tail && ghost_va_ok(base + tail)) {
+                g_esi = tail;                          /* where the loop goes next */
+                MEM8(base + tail + 0x1Eu) = 2;         /* ... and stops */
+                MEM8(g_ebp - 1u) = 0;
+                if (s_fixed++ < 20)
+                    fprintf(stderr, "[USB] transfer cleanup walk ran off its chain (next %08X, %u TDs,"
+                            " endpoint %08X): stopped at the tail %08X (%u)\n",
+                            next, s_n, ed, tail, s_fixed);
+                s_n = 0;
+            }
+        }
+    }
+    sub_00410202_gen();
+}
+
+/* ── Sound: the San Diego load's "wait until the bank's sounds have stopped", bounded ──────
+ *
+ * The owner's "glitchy sound" stall (2026-11-12): during the load the main thread loops in
+ * sub_003D840C -- while (sub_003CFB5F(engine [0x3DAD28], owner)) { stop them (sub_003CFA41);
+ * pump DirectSound (sub_003D1159) } -- the sound engine stopping every sound of a bank and
+ * waiting until none is left. The voices take 16 s to minutes to be reported stopped (cause not
+ * found: the deferred routines run, the audio thread keeps producing), with no frames meanwhile.
+ * It always ended by itself. At that one call site (return address 0x003D8447), a busy answer
+ * that has lasted MC3_SOUND_WAIT_MS (default 5000; 0 = never give up) is turned into "done". */
+extern void sub_003CFB5F_gen(void);
+void sub_003CFB5F(void)
+{
+    static double s_busy_since, s_last;
+    static int s_limit = -1;
+    static unsigned s_gave_up;
+    uint32_t ret = MEM32(g_esp);
+    struct timespec ts;
+    double now;
+    sub_003CFB5F_gen();
+    if (ret != 0x003D8447u)
+        return;
+    if (s_limit < 0) {
+        const char *e = getenv("MC3_SOUND_WAIT_MS");
+        s_limit = e ? atoi(e) : 15000;   /* a safety net: the APU IEN fix should end these waits */
+    }
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    now = ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+    if (!g_eax) { s_busy_since = 0; return; }
+    if (!s_busy_since || now - s_last > 500) s_busy_since = now;    /* a new wait */
+    s_last = now;
+    if (s_limit > 0 && now - s_busy_since > s_limit) {
+        if (s_gave_up++ < 20)
+            fprintf(stderr, "[SOUND] gave up waiting %.1f s for a sound bank's sounds to stop (%u)\n",
+                    (now - s_busy_since) / 1e3, s_gave_up);
+        g_eax = 0;
+        s_busy_since = 0;
+    }
+}
 /* <<< mc3-web-port: minimap ghosts */
