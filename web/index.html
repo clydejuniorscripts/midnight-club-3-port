@@ -142,6 +142,28 @@
   <div id="log"></div>
 </main>
 <script>
+  // One game per browser (owner, 2026-11-12: "it loads twice", then glitchy, distorted sound): a
+  // second game tab -- Play Online pressed again while the first was still starting -- left two
+  // copies running, both playing sound, fighting over the CPU and memory. When a game tab opens,
+  // any older one in this browser stops (it reloads as this short notice, which frees its memory).
+  if (new URLSearchParams(location.search).get('TABCLOSED') === '1') {
+    document.title = 'MC3 Web (closed)';
+    document.body.innerHTML = '<div style="font:16px system-ui,Segoe UI,sans-serif;color:#ddd;background:#0b0b0d;position:fixed;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px"><div><b style="color:#ff9d1c;font-size:18px">The game is open in another tab.</b><br><br>This tab stopped so the two don\'t run, and play sound, at the same time.<br>You can close it.</div></div>';
+    throw new Error('closed: the game runs in another tab');
+  }
+  (function oneGameTab() {
+    try {
+      const bc = new BroadcastChannel('mc3-game'), me = Math.random().toString(36).slice(2), t0 = Date.now();
+      bc.onmessage = e => {
+        const d = e.data || {};
+        if (!d.hi || d.hi === me || d.t < t0) return;          // an older tab saying hello: it stops, not this one
+        try { log('[TABS] the game was opened in a newer tab: this one stops'); bootRepFlush(true); } catch (_) {}
+        try { window.mc3audio && window.mc3audio.close(); } catch (_) {}
+        location.replace(location.pathname + '?TABCLOSED=1');
+      };
+      bc.postMessage({ hi: me, t: t0 });
+    } catch (_) {}
+  })();
   const logEl = document.getElementById('log');
   const statusEl = document.getElementById('status');
   let lines = [];
@@ -171,7 +193,7 @@
   const bootRep = { id: Math.random().toString(36).slice(2, 10), q: [], n: 0, done: false,
     sys: { cores: navigator.hardwareConcurrency || 0, memGB: navigator.deviceMemory || 0,
            ua: (navigator.userAgent.match(/(Chrome|Firefox|Edg|OPR)\/\d+/) || [''])[0], vis: '' } };
-  const BOOTREP_RX = /^\s*\[(BOOT|PLAY|NET|WEB|SAVES|JOIN|GHOST|CAR|FREEZE|THREADS)]|PCRTC_START|joined room|first frame/;
+  const BOOTREP_RX = /^\s*\[(BOOT|PLAY|NET|WEB|SAVES|JOIN|GHOST|CAR|FREEZE|THREADS|SOUND|TABS)]|PCRTC_START|joined room|first frame/;
   // during play too: errors, failed reads, the game's own warnings (black screens, stalls)
   const PLAYREP_RX = /abort|exception|unreachable|RuntimeError|ABI viol|unhandled|unimpl|FAILED|failed|missing|not found|cannot|error|ASSERT|Quitting|out of memory|\[KERNEL\] .*(Terminate|Bugcheck)|SetDisplayMode/i;
   function bootRepAdd(t) {
@@ -763,6 +785,23 @@
       if (ptr && typeof wasmMemory !== 'undefined') {
         node.port.postMessage({ buffer: wasmMemory.buffer, ptr });
         log('[SOUND] playing at ' + ctx.sampleRate + ' Hz');
+        // Sound health while driving, every 20 s, into the boot report (/dev/boots): gaps the
+        // speaker had to fill with silence (underruns), the least sound queued ahead, the frame
+        // rate, and whether the tab was hidden -- so "glitchy sound" on a player's computer can be
+        // told apart: starved (underruns) vs. something else. (owner, 2026-11-12)
+        { const h = new Uint32Array(wasmMemory.buffer, ptr, 4);
+          let u0 = Atomics.load(h, 3), f0 = Module._web_frame_count() >>> 0, t0 = performance.now(), qMin = 1e9, said = 0;
+          setInterval(() => { try { qMin = Math.min(qMin, (Atomics.load(h, 0) - Atomics.load(h, 1)) >>> 0); } catch (_) {} }, 250);
+          setInterval(() => {
+            let m = -1; try { m = Module._web_game_mode(); } catch (_) {}
+            const u = Atomics.load(h, 3), f = Module._web_frame_count() >>> 0, now = performance.now(), s = (now - t0) / 1000;
+            if ((m === 0 || m === 1) && said < 40) {
+              said++;
+              log('[SOUND] health ' + Math.round(s) + ' s: ' + Math.round((f - f0) / s * 10) / 10 + ' fps, ' + (u - u0) + ' underruns, least queued ' +
+                  Math.round(qMin / 48) + ' ms, ' + ctx.state + (document.hidden ? ', tab hidden' : '') + ', base latency ' + Math.round((ctx.baseLatency || 0) * 1000) + ' ms');
+            }
+            u0 = u; f0 = f; t0 = now; qMin = 1e9;
+          }, 20000); }
         return;
       }
       await new Promise(r => setTimeout(r, 250));
