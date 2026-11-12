@@ -665,7 +665,7 @@
       if (!raceStarted) return;
       raceStarted = null; raceMsg = ''; raceMode = '';
       try { if (window.mc3menu && mc3menu.raceLeave) mc3menu.raceLeave(); } catch (_) {}
-      if ((net.room || '').startsWith('race-')) net.join(Q.get('ROOM') || 'mc3');
+      if ((net.room || '').startsWith('race-')) net.join(roomFor(roomBase, cityNow()));
     }
     // a finish, from the menu drive: sent to the relay, which ranks everyone and keeps it
     try { if (window.mc3menu && typeof mc3menu.onRaceEnd === 'function') mc3menu.onRaceEnd(r => { if (r && r.ms) say({ t: 'lobby', op: 'result', ms: Math.round(r.ms), pos: r.pos | 0, car: r.car || '' }); }); } catch (_) {}
@@ -820,7 +820,7 @@
       else if (op === 'psend') { say({ t: 'report', pid: id, why: (panel.querySelector('#prWhy') || {}).value, text: (panel.querySelector('#prText') || {}).value || '' }); reportFor = null; renderPanel(); }
       else if (op === 'rmgo') { const v = (panel.querySelector('#sxRoom').value || '').trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24); if (v) goRoom(v); }
       else if (op === 'rmjoin') goRoom(b.dataset.room);
-      else if (op === 'rmmain') goRoom(Q.get('ROOM') || 'mc3');
+      else if (op === 'rmmain') goRoom(baseOf(Q.get('ROOM') || 'mc3'));
       else if (op === 'mpost') {
         const place = (panel.querySelector('#mtPlace').value || '').trim(), mins = +panel.querySelector('#mtMins').value || 0;
         if (!place) { meetNote = 'Say where.'; renderPanel(); return true; }
@@ -838,18 +838,45 @@
     // A room is one relay room: its own players, chat, meet-ups and lobbies list. The game keeps
     // running; only who you see changes. Race rooms (race-...) are left to the lobbies.
     let roomList = [], roomAsk = 0;
+    // One room per city: players in Atlanta must not see San Diego's players (their positions are
+    // another map's). The room is the chosen name (roomBase, 'mc3' by default) plus the city:
+    // San Diego keeps the bare name (the test bots, the site's links), the others get -atlanta /
+    // -detroit. The city is what the game really loaded (mc3menu.st.cityId, set once driving);
+    // while it is unknown (menus, loading) the room stays as it is.
+    const CITYN = { sd: 'San Diego', atlanta: 'Atlanta', detroit: 'Detroit' };
+    const cityNow = () => { try { const c = window.mc3menu && mc3menu.st && mc3menu.st.cityId; return CITYN[c] ? c : ''; } catch (_) { return ''; } };
+    const baseOf = r => String(r || 'mc3').replace(/-(atlanta|detroit)$/, '');
+    const roomFor = (base, city) => base + (city && city !== 'sd' ? '-' + city : '');
+    let roomBase = baseOf(net.room || Q.get('ROOM') || 'mc3'), cityShown = '';
+    setInterval(() => {
+      const here = net.room || '', c = cityNow();
+      if (!c || here.startsWith('race-')) return;
+      const want = roomFor(roomBase, c);
+      if (here !== want) {
+        if (myLobby && myLobby.state === 'open') say({ t: 'lobby', op: 'leave' });
+        net.join(want); log('[SOCIAL] city ' + c + ': room ' + want);
+        setTimeout(() => say({ t: 'rooms' }), 3500);
+      }
+      if (c !== cityShown) { if (cityShown || c !== 'sd') sysLine('You are in ' + CITYN[c] + ': you see and talk with the players driving there.'); cityShown = c; }
+    }, 1000);
     function goRoom(r) {
-      if (!r || r === (net.room || 'mc3')) return;
+      r = baseOf(r);
+      const want = roomFor(r, cityNow());
+      if (!r || want === (net.room || 'mc3')) return;
       if (myLobby) say({ t: 'lobby', op: 'leave' });
-      net.join(r); sysLine('Moved to room "' + r + '".'); log('[SOCIAL] room ' + r);
+      roomBase = r; net.join(want); sysLine('Moved to room "' + r + '"' + (cityNow() ? ' (' + CITYN[cityNow()] + ')' : '') + '.'); log('[SOCIAL] room ' + want);
       setTimeout(() => say({ t: 'rooms' }), 3500);
     }
+    const roomLabel = id => { const m = /^(.*)-(atlanta|detroit)$/.exec(id); return m ? m[1] + ' · ' + CITYN[m[2]] : id; };
     function roomHtml() {
       if (performance.now() - roomAsk > 8000) { roomAsk = performance.now(); say({ t: 'rooms' }); }
-      const here = net.room || 'mc3', main = Q.get('ROOM') || 'mc3';
-      let h = '<h3 class="sec">ROOM</h3><div class="row">You are in <b style="color:#ffcf7a">' + esc(here) + '</b>' + (here !== main ? '<button data-op="rmmain">Back to ' + esc(main) + '</button>' : '') + '</div>';
-      const others = roomList.filter(r => r.id !== here).slice(0, 8);
-      for (const r of others) h += '<div class="mem"><span class="nm">' + esc(r.id) + ' <span class="dim">' + r.n + ' player' + (r.n === 1 ? '' : 's') + '</span></span><button data-op="rmjoin" data-room="' + esc(r.id) + '">Go</button></div>';
+      const here = net.room || 'mc3', main = baseOf(Q.get('ROOM') || 'mc3'), c = cityNow();
+      let h = '<h3 class="sec">ROOM</h3><div class="row">You are in <b style="color:#ffcf7a">' + esc(roomBase) + '</b>' + (c ? ' <span class="dim">· ' + CITYN[c] + '</span>' : '') +
+              (roomBase !== main ? '<button data-op="rmmain">Back to ' + esc(main) + '</button>' : '') + '</div>';
+      // the other rooms in this city (a room in another city can't be joined from here: it's another map)
+      const sameCity = id => (/-(atlanta|detroit)$/.exec(id) || [, 'sd'])[1] === (c || 'sd');
+      const others = roomList.filter(r => r.id !== here && !r.id.startsWith('race-') && sameCity(r.id)).slice(0, 8);
+      for (const r of others) h += '<div class="mem"><span class="nm">' + esc(roomLabel(r.id)) + ' <span class="dim">' + r.n + ' player' + (r.n === 1 ? '' : 's') + '</span></span><button data-op="rmjoin" data-room="' + esc(r.id) + '">Go</button></div>';
       h += '<div class="row"><input id="sxRoom" maxlength="24" placeholder="Another room (name)" style="flex:1;min-width:0"><button data-op="rmgo">Go</button></div>';
       return h;
     }
