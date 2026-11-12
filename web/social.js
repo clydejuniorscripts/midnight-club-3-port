@@ -183,6 +183,8 @@
       '#mc3talk span.me{border-color:#ff9d1c}' +
       '#mc3social{position:absolute;right:18px;top:18px;width:330px;max-width:calc(100vw - 36px);max-height:calc(100vh - 36px);overflow:auto;background:rgba(8,12,18,.94);border:1px solid rgba(255,157,28,.5);border-radius:12px;padding:12px 14px;color:#dfe6ee;font:12px/1.45 Verdana,Geneva,sans-serif;box-sizing:border-box;text-align:left}' +
       '#mc3social.min{width:auto;padding:6px;background:transparent;border:0}' +
+      '#mc3social .mc3foot{position:sticky;bottom:-12px;margin:12px -14px -12px;padding:7px 14px;background:rgba(8,12,18,.97);border-top:1px solid rgba(255,157,28,.25);color:#8b96a3;font-size:11px;text-align:center}' +
+      '#mc3social .mc3foot a{color:#ffcf7a;text-decoration:none}#mc3social .mc3foot a:hover{text-decoration:underline}' +
       '#mc3social h3{margin:0 0 8px;font:700 12px Verdana;letter-spacing:3px;color:#ffcf7a}' +
       '#mc3social h3+h3,#mc3social .sec{margin-top:14px}' +
       '#mc3social>h3[data-fold]{cursor:pointer;user-select:none}#mc3social>h3[data-fold]::before{content:"▾  ";color:#ff9d1c}' +
@@ -347,6 +349,8 @@
       h += helpHtml();
       h += '<h3 class="sec">CHAT</h3><div class="dim">T (or Enter while driving) to chat. Tab: everyone / crew / nearby.</div>';
       h += '<div class="dim" style="margin-top:6px">' + (roster.size + 1) + ' in room "' + esc(room || '') + '"</div>';
+      // the footer: always there, under every section, never folded (owner, 2026-11-12)
+      h += '<div class="mc3foot"><a href="https://dubedition.xyz/" target="_blank" rel="noopener">https://dubedition.xyz/</a> by @clydejuniordev</div>';
       panel.innerHTML = h;
       cloudAfterRender();
       applyFolds();
@@ -359,9 +363,10 @@
       for (const h3 of panel.querySelectorAll(':scope > h3')) {
         const k = foldKey(h3), shut = !opened.has(k);
         h3.dataset.fold = k; h3.classList.toggle('shut', shut); h3.title = shut ? 'Show this section' : 'Hide this section';
-        for (let n = h3.nextElementSibling; n && n.tagName !== 'H3'; n = n.nextElementSibling) n.style.display = shut ? 'none' : '';
+        for (let n = h3.nextElementSibling; n && n.tagName !== 'H3' && !n.classList.contains('mc3foot'); n = n.nextElementSibling) n.style.display = shut ? 'none' : '';
       }
     }
+    panel.addEventListener('click', e => { const a = e.target.closest('.mc3foot a'); if (a) setTimeout(() => a.blur(), 0); });
     panel.addEventListener('click', e => {
       const f = e.target.closest('h3[data-fold]');
       if (f && f.parentNode === panel) { const k = f.dataset.fold; if (opened.has(k)) opened.delete(k); else opened.add(k);
