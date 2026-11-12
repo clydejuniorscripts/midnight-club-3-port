@@ -1401,36 +1401,27 @@
     };
     let placeCity = 'sd';
     const PLACES = PLACES_BY_CITY.sd;
-    const PLACE_KIND = { garage: 1, movers: 2, tourn: 3 }, PLACE_RGBA = { garage: 0xa65cffff, movers: 0x2f8fe8ff, tourn: 0xe8b52fff };
+    const PLACE_KIND = { garage: 1, movers: 2, tourn: 3, meet: 4 }, PLACE_RGBA = { garage: 0xa65cffff, movers: 0x2f8fe8ff, tourn: 0xe8b52fff, meet: 0xffd84aff };
+    // the meet-ups players posted (social.js window.mc3meets), as places: on both maps, same marker
+    const meetPlaces = () => { try { return (window.mc3meets ? window.mc3meets() : []).filter(m => m && isFinite(m.x) && isFinite(m.z))
+      .map(m => ({ k: 'meet', x: m.x, z: m.z, name: String(m.place || 'Meet-up').slice(0, 24) })); } catch (_) { return []; } };
     const PLACE_STYLE = {
       garage: { fill: '#a65cff', label: 'Garage', note: 'car dealer, parts, wheels, paint: all inside' },
       movers: { fill: '#2f8fe8', label: 'Movers', note: 'move to another city (career)' },
       tourn: { fill: '#e8b52f', label: 'Tournament', note: 'start of a career tournament' },
+      meet: { fill: '#ffd84a', label: 'Meet-up', note: 'posted by a player (M panel, MEET-UPS)' },
     };
+    // The same marker the game's own minimap draws for a place (engine table v9: two of the game's
+    // arrows, one pointing north and one south, tips together) -- owner, 2026-11-12: "the stuff on
+    // the minimap should match what's on the M menu map". North is up on this map.
     function placeIcon(c, k, x, y, r) {
-      const st = PLACE_STYLE[k];
+      const st = PLACE_STYLE[k]; if (!st) return;
       c.save(); c.translate(x, y);
-      c.fillStyle = st.fill; c.strokeStyle = '#000'; c.lineWidth = 2.5;
-      c.beginPath(); if (k === 'tourn') c.arc(0, 0, r, 0, 7); else c.roundRect(-r, -r, 2 * r, 2 * r, r * 0.3);
-      c.fill(); c.stroke();
-      c.fillStyle = '#fff'; c.strokeStyle = '#fff'; c.lineWidth = Math.max(1.5, r * 0.14);
-      const s = r / 13;
+      c.fillStyle = st.fill; c.strokeStyle = '#000'; c.lineWidth = 2.5; c.lineJoin = 'round';
       c.beginPath();
-      if (k === 'garage') {          // a garage: roof and a roll-up door
-        c.moveTo(-9 * s, -1 * s); c.lineTo(0, -9 * s); c.lineTo(9 * s, -1 * s); c.closePath(); c.fill();
-        c.fillRect(-7 * s, -1 * s, 14 * s, 9 * s);
-        c.strokeStyle = st.fill; c.beginPath();
-        for (let i = 0; i < 3; i++) { c.moveTo(-5 * s, (2 + i * 2.2) * s); c.lineTo(5 * s, (2 + i * 2.2) * s); }
-        c.stroke();
-      } else if (k === 'movers') {   // a moving truck
-        c.fillRect(-10 * s, -6 * s, 12 * s, 10 * s);
-        c.moveTo(3 * s, -2 * s); c.lineTo(7 * s, -2 * s); c.lineTo(10 * s, 1 * s); c.lineTo(10 * s, 4 * s); c.lineTo(3 * s, 4 * s); c.closePath(); c.fill();
-        c.beginPath(); c.arc(-6 * s, 6 * s, 2.4 * s, 0, 7); c.arc(6 * s, 6 * s, 2.4 * s, 0, 7); c.fill();
-      } else {                       // a trophy
-        c.moveTo(-6 * s, -8 * s); c.lineTo(6 * s, -8 * s); c.lineTo(5 * s, -1 * s); c.quadraticCurveTo(0, 3 * s, -5 * s, -1 * s); c.closePath(); c.fill();
-        c.fillRect(-1.3 * s, 1 * s, 2.6 * s, 4 * s); c.fillRect(-5 * s, 5 * s, 10 * s, 2.5 * s);
-        c.beginPath(); c.arc(-6 * s, -5 * s, 3 * s, Math.PI / 2, Math.PI * 1.5); c.moveTo(6 * s, -8 * s); c.arc(6 * s, -5 * s, 3 * s, -Math.PI / 2, Math.PI / 2); c.stroke();
-      }
+      c.moveTo(0, 0); c.lineTo(-r * 0.62, -r); c.lineTo(r * 0.62, -r); c.closePath();
+      c.moveTo(0, 0); c.lineTo(-r * 0.62, r); c.lineTo(r * 0.62, r); c.closePath();
+      c.fill(); c.stroke();
       c.restore();
     }
     // a click on a legend row hides / shows that kind of place (remembered in mc3.placesoff)
@@ -1438,10 +1429,10 @@
     let legendRows = [];
     function drawPlaces(c, S) {
       c.textAlign = 'center'; c.textBaseline = 'alphabetic';
-      for (const p of (placeCity === 'sd' ? PLACES : [])) {   // the M map's image is San Diego
+      for (const p of (placeCity === 'sd' ? PLACES.concat(meetPlaces()) : [])) {   // the M map's image is San Diego
         if (placesOff.has(p.k)) continue;
         const [u, v] = uv(p.x, p.z), px = u * S, py = v * S, big = p.k !== 'tourn';
-        placeIcon(c, p.k, px, py, big ? 15 : 11);
+        placeIcon(c, p.k, px, py, big ? 15 : 12);
         c.font = (big ? '700 13px' : '700 11px') + ' Verdana'; c.lineWidth = 3.5; c.strokeStyle = 'rgba(0,0,0,.9)';
         c.fillStyle = big ? '#fff' : '#ffe9b0';
         c.strokeText(p.name, px, py + (big ? 31 : 25)); c.fillText(p.name, px, py + (big ? 31 : 25));
@@ -1456,7 +1447,7 @@
         const y = y0 + 9 + lh / 2 + i * lh, off = placesOff.has(k);
         legendRows.push({ k, x0, x1: x0 + w, y0: y - lh / 2, y1: y + lh / 2 });
         c.globalAlpha = off ? 0.35 : 1;
-        placeIcon(c, k, x0 + 24, y, k === 'tourn' ? 11 : 12);
+        placeIcon(c, k, x0 + 24, y, 12);
         c.fillStyle = '#fff'; c.font = '700 13px Verdana'; c.fillText(PLACE_STYLE[k].label + (off ? '  (hidden: click to show)' : ''), x0 + 46, y - 7);
         c.fillStyle = '#9aa6b3'; c.font = '11px Verdana'; c.fillText(PLACE_STYLE[k].note, x0 + 46, y + 9);
         c.globalAlpha = 1;
@@ -1482,7 +1473,7 @@
         const [u, v] = uv(x, z); const px = u * S, py = v * S;
         if (px < -30 || px > S + 30 || py < -30 || py > S + 30) return;
         if (me) { fctx.save(); fctx.translate(px, py); fctx.rotate((cal.flipZ ? -myHeading : myHeading) + Math.PI / 2);
-          fctx.fillStyle = '#ff2e2e'; fctx.strokeStyle = '#fff'; fctx.lineWidth = 3;
+          fctx.fillStyle = '#3ee05a'; fctx.strokeStyle = '#fff'; fctx.lineWidth = 3;   // green, as the game's minimap draws you
           fctx.beginPath(); fctx.moveTo(0, -17); fctx.lineTo(-11, 12); fctx.lineTo(11, 12); fctx.closePath(); fctx.fill(); fctx.stroke(); fctx.restore(); }
         else {   // another player: an arrow the way they drive, in the game's own "other humans" yellow
           fctx.save(); fctx.translate(px, py); fctx.rotate(name + Math.PI / 2);
@@ -1491,8 +1482,10 @@
       };
       // the direction of travel on the map: the heading is the car's back row, so the reverse
       const mapDir = h => Math.atan2(-Math.sin(h) * (cal.flipZ ? -1 : 1), -Math.cos(h) * (cal.flipX ? -1 : 1));
-      // everyone yellow, no names (friends are drawn over this by social.js's own overlay)
-      for (const [id, o] of others) if (now - o.t <= GONE_MS) fb(o.sx ?? o.x, o.sz ?? o.z, '#ffe83a', mapDir(o.h || 0), false);
+      // no names (friends get theirs from social.js's own overlay)
+      // each player in the colour of their arrow on the game's minimap (arrowColour: friend/crew colour, else a palette colour by id)
+      const css = c => '#' + ((c >>> 8) & 0xffffff).toString(16).padStart(6, '0');
+      for (const [id, o] of others) if (now - o.t <= GONE_MS) fb(o.sx ?? o.x, o.sz ?? o.z, css(arrowColour(id)), mapDir(o.h || 0), false);
       if (prev) fb(prev[0], prev[2], '#ff2e2e', null, true);
     }
 
@@ -1572,7 +1565,7 @@
       // the places on the game's own minimap (table v9 +5188): online free roam, the kinds the
       // legend shows (click a row of the M map's legend to hide one)
       if (u[i] >= 9) {
-        const L = online ? (PLACES_BY_CITY[placeCity] || []).filter(q => !placesOff.has(q.k)) : [];
+        const L = online ? (PLACES_BY_CITY[placeCity] || []).concat(placeCity === 'sd' ? meetPlaces() : []).filter(q => !placesOff.has(q.k)) : [];
         const b9 = (p + 5188) >>> 2;
         for (let k = 0; k < L.length && k < 16; k++) {
           const q = L[k], g = b9 + 1 + k * 4;

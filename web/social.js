@@ -886,6 +886,8 @@
     // Posted at where the poster is now (the relay takes their position); shown as a chat line, in
     // this list and as a marker on the M map; Go puts the guide arrow on it.
     let meetList = [], meetForm = false, meetNote = '';
+    // the live meet-ups with a place, for the page's maps (the M map and the game's minimap)
+    window.mc3meets = () => { const now = Date.now() / 1000 + clockOff; return meetList.filter(m => m.x != null && m.until > now && !blocked.has(m.pid)); };
     function onMeet(m) {
       if (!m || blocked.has(m.pid)) return;
       const when = Math.max(0, Math.round((m.at - (Date.now() / 1000 + clockOff)) / 60));
@@ -1056,13 +1058,8 @@
       for (const [k, v] of [['display', 'block'], ['left', r.left + 'px'], ['top', r.top + 'px'], ['width', r.width + 'px'], ['height', r.height + 'px']]) fov.style.setProperty(k, v, 'important');
       const x = fov.getContext('2d'); x.clearRect(0, 0, fov.width, fov.height);
       const now = performance.now();
-      for (const m of mts) {                                // meet-ups: a yellow pin with the place
-        const [u, v] = ghost.uv(m.x, m.z), px = u * fov.width, py = v * fov.height;
-        x.fillStyle = '#ffd84a'; x.strokeStyle = '#000'; x.lineWidth = 2.5;
-        x.beginPath(); x.arc(px, py - 14, 8, 0, 7); x.moveTo(px - 6, py - 9); x.lineTo(px, py); x.lineTo(px + 6, py - 9); x.fill(); x.stroke();
-        x.font = '700 12px Verdana'; x.textAlign = 'center'; x.lineWidth = 3; x.strokeStyle = 'rgba(0,0,0,.85)';
-        x.strokeText(m.place, px, py - 26); x.fillText(m.place, px, py - 26);
-      }
+      // meet-ups: the M map draws them itself now (index.html drawPlaces, from window.mc3meets), in the
+      // same marker the game's minimap shows them with (owner, 2026-11-12: minimap and M map match)
       for (const [g, f] of friendByGid) {
         const o = ghost.others.get(g); if (!o || now - o.t > 5000) continue;
         const [u, v] = ghost.uv(o.sx ?? o.x, o.sz ?? o.z), px = u * fov.width, py = v * fov.height;
