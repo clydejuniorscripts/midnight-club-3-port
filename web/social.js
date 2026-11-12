@@ -182,6 +182,8 @@
       '#mc3social.min{width:auto;padding:6px;background:transparent;border:0}' +
       '#mc3social h3{margin:0 0 8px;font:700 12px Verdana;letter-spacing:3px;color:#ffcf7a}' +
       '#mc3social h3+h3,#mc3social .sec{margin-top:14px}' +
+      '#mc3social>h3[data-fold]{cursor:pointer;user-select:none}#mc3social>h3[data-fold]::before{content:"▾  ";color:#ff9d1c}' +
+      '#mc3social>h3.shut::before{content:"▸  "}#mc3social>h3[data-fold]:hover{color:#fff}' +
       '#mc3social button{background:#2a2015;color:#ffcf7a;border:1px solid rgba(255,157,28,.6);border-radius:6px;padding:4px 9px;font:600 11px Verdana;cursor:pointer}' +
       '#mc3social button:hover{background:#3b2c1a}' +
       '#mc3social button:disabled{opacity:.4;cursor:default}' +
@@ -342,7 +344,23 @@
       h += '<div class="dim" style="margin-top:6px">' + (roster.size + 1) + ' in room "' + esc(room || '') + '"</div>';
       panel.innerHTML = h;
       cloudAfterRender();
+      applyFolds();
     }
+    // every section folds: click its heading (owner, 2026-11-12); remembered in mc3.folds
+    let folds = new Set((lsGet('mc3.folds') || '').split('|').filter(Boolean));
+    const foldKey = h3 => (h3.firstChild && h3.firstChild.nodeType === 3 ? h3.firstChild.nodeValue : h3.textContent).trim();
+    function applyFolds() {
+      for (const h3 of panel.querySelectorAll(':scope > h3')) {
+        const k = foldKey(h3), shut = folds.has(k);
+        h3.dataset.fold = k; h3.classList.toggle('shut', shut); h3.title = shut ? 'Show this section' : 'Hide this section';
+        for (let n = h3.nextElementSibling; n && n.tagName !== 'H3'; n = n.nextElementSibling) n.style.display = shut ? 'none' : '';
+      }
+    }
+    panel.addEventListener('click', e => {
+      const f = e.target.closest('h3[data-fold]');
+      if (f && f.parentNode === panel) { const k = f.dataset.fold; if (folds.has(k)) folds.delete(k); else folds.add(k);
+        lsSet('mc3.folds', [...folds].join('|')); applyFolds(); }
+    });
     panel.addEventListener('click', e => {
       const b = e.target.closest('button'); if (!b) return;
       const op = b.dataset.op;
