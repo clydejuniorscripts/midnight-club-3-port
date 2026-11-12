@@ -2182,8 +2182,20 @@
         let c = -1;                // (the cursor is found within ~1.2 s of the menu; a press made
         // Waiting for the cursor counts apart from presses: on a slow or busy machine the menu can take
         // longer than 9 s to show one (2026-11-12, Brave at ~1 fps: "could not reach Arcade (cursor -1)").
+        for (let tries = 0; tries < 3; tries++) {
         for (let i = 0, waited = 0; i < 30 && waited < 100 && (c = cursor()) !== 1; ) {   // (during its fly-in is just made again)
-          if (c < 0) { waited++; await sl(300); } else { i++; await (c > 1 ? mc3h.up() : mc3h.down()); await sl(250); }
+          if (c < 0) { waited++; await sl(300); continue; }
+          i++; await (c > 1 ? mc3h.up() : mc3h.down());
+          // then wait for the cursor to move before the next press: at ~5 fps it moved only after
+          // the 250 ms pause, so a second press went out for the same step and overshot onto the
+          // game's own Play Online menu (2026-11-12, slow Brave). Up to 4 frames, at least 250 ms.
+          const fms = performance.now() - mc3frame.at < 4000 ? Math.max(33, mc3frame.ms) : 33, tw = vnow();
+          while (cursor() === c && vnow() - tw < Math.max(250, 4 * fms)) await sl(50);
+          await sl(Math.max(150, 2 * fms));
+        }
+        // Arcade must still be the row a frame later before A goes out (a lagging read on a slow machine)
+        if (c === 1) { await sl(Math.max(100, 2 * (performance.now() - mc3frame.at < 4000 ? mc3frame.ms : 33))); c = cursor(); }
+        if (c === 1 || c < 0) break;              // on Arcade (or no menu at all: nothing more to walk)
         }
         if (c !== 1) throw new Error('could not reach Arcade in the menu (cursor ' + c + ')');
         log('[PLAY] on Arcade after ' + Math.round((vnow() - st.tGo) / 100) / 10 + ' s');
