@@ -1679,6 +1679,20 @@ void sub_00410234(void)
 {
     static unsigned s_fixed;
     uint32_t td = g_edx, base = MEM32(0x529F80u), ed, p, tail, k, ok = 0;
+    {   /* (2026-11-12, fourth look) a finished "TD" that is not a live one -- page 0, outside the
+         * driver's RAM, or already freed (its endpoint field is then the free list's link, 0 at
+         * the end): the walk would start on garbage and circle freed TDs (NextTD -1) for good.
+         * Skip the whole routine (plain ret): that one transfer is never completed. */
+        static unsigned s_skip;
+        uint32_t off = td - base;
+        if (off < 0x1000u || off >= 0x07FFFFE0u || (td & 0xFu) || !ghost_va_ok(MEM32(td + 0x14u))) {
+            if (s_skip++ < 20)
+                fprintf(stderr, "[USB] transfer cleanup on a TD that is not live (TD %08X, endpoint %08X): skipped (%u)\n",
+                        td, (off < 0x07FFFFE0u) ? MEM32(td + 0x14u) : 0u, s_skip);
+            g_esp += 4u;
+            return;
+        }
+    }
     if (ghost_va_ok(td) && (MEM8(td + 0x1Cu) & 2u)) ok = 1;          /* the finished TD is the last */
     else if (ghost_va_ok(td) && ghost_va_ok(ed = MEM32(td + 0x14u))) {
         /* its short-packet path (completion code 9 and the request's +0x1D set) also stops at a
@@ -1715,27 +1729,38 @@ void sub_00410234(void)
  * TDs: send it to the endpoint's tail and make the exit test true there. The driver's own exit
  * code then sets HeadP to that TD (+0x10 holds its physical address): the endpoint is empty. */
 extern void sub_00410202_gen(void);
+static uint32_t s_usb_last_freed;                      /* the last TD sub_0040FB2D freed (VA) */
+static int usb_td_phys_ok(uint32_t base, uint32_t p)
+{
+    return p && !(p & 0xFu) && p < 0x08000000u && ghost_va_ok(base + p) && ghost_va_ok(base + p + 0x1Fu);
+}
 void sub_00410202(void)
 {
     static uint32_t s_frame, s_n;
     static unsigned s_fixed;
     if (MEM32(g_esp) == 0x004102D8u && !(g_ebx & 2u)) {
-        uint32_t base = MEM32(0x529F80u), ed = g_edx, next = g_esi, tail, bad = 0;
+        uint32_t base = MEM32(0x529F80u), ed = g_edx, next = g_esi, tail = 0, head = 0, to = 0;
         if (g_ebp != s_frame) { s_frame = g_ebp; s_n = 0; }
-        if (ghost_va_ok(ed) && ghost_va_ok(g_ebp)) {
-            tail = MEM32(ed + 4u) & ~0xFu;
-            if (++s_n > 64 || next == 0 || (next & 0xFu) || next >= 0x08000000u || next == tail)
-                bad = 1;
-            if (bad && tail && ghost_va_ok(base + tail)) {
-                g_esi = tail;                          /* where the loop goes next */
-                MEM8(base + tail + 0x1Eu) = 2;         /* ... and stops */
+        if (ghost_va_ok(g_ebp) && (++s_n > 64 || !usb_td_phys_ok(base, next)
+                                   || (ghost_va_ok(ed) && next == (MEM32(ed + 4u) & ~0xFu)))) {
+            /* stop at the endpoint's tail; with no usable tail (a torn-down endpoint: 0), at its
+             * head; failing both, on the TD just freed -- the walk only needs a readable TD whose
+             * +0x1E is 2 to leave (2026-11-12: the tail was not usable and this stayed silent
+             * while the walk circled freed TDs, NextTD -1, forever) */
+            if (ghost_va_ok(ed)) { tail = MEM32(ed + 4u) & ~0xFu; head = MEM32(ed + 8u) & ~0xFu; }
+            if (usb_td_phys_ok(base, tail)) to = tail;
+            else if (usb_td_phys_ok(base, head)) to = head;
+            else if (s_usb_last_freed && usb_td_phys_ok(base, s_usb_last_freed - base)) to = s_usb_last_freed - base;
+            if (to) {
+                g_esi = to;                            /* where the loop goes next */
+                MEM8(base + to + 0x1Eu) = 2;           /* ... and stops */
                 MEM8(g_ebp - 1u) = 0;
-                if (s_fixed++ < 20)
-                    fprintf(stderr, "[USB] transfer cleanup walk ran off its chain (next %08X, %u TDs,"
-                            " endpoint %08X): stopped at the tail %08X (%u)\n",
-                            next, s_n, ed, tail, s_fixed);
-                s_n = 0;
             }
+            if (s_fixed++ < 20)
+                fprintf(stderr, "[USB] transfer cleanup walk ran off its chain (next %08X, %u TDs,"
+                        " endpoint %08X tail %08X head %08X): %s %08X (%u)\n",
+                        next, s_n, ed, tail, head, to ? "stopped at" : "COULD NOT STOP, no TD", to, s_fixed);
+            s_n = 0;
         }
     }
     sub_00410202_gen();
@@ -1820,4 +1845,36 @@ void sub_003CFB5F(void)
         s_busy_since = 0;
     }
 }
+/* ── USB: freeing a TD that is not one (the freeze, fourth look, 2026-11-12) ──────────────────
+ *
+ * Visit 3wh2gqch (map test, live 6af5c551 era): the timer thread held the guest lock with its
+ * stored esp exactly on the return slot of sub_00410234's call to sub_0040FB2D (0x004102CE) --
+ * inside the routine that puts a TD back on the free list, which has no loop and no call. The
+ * only way to stay there is its memory access: a "TD" pointer that is not in RAM sends the
+ * writes (TD+8, +0x14, +0x1F) through the MMIO path to a device handler, which can wait for a
+ * thread that needs the guest lock. So a TD outside the driver's RAM (base [0x529F80] + a physical
+ * address under 128 MB, 16-byte aligned, below MMIO) is not freed (the caller
+ * walks on as before), and logged. A run of more than 100000 frees in one walk is logged too, so
+ * the next capture says which of the two it was. */
+extern void sub_0040FB2D_gen(void);
+void sub_0040FB2D(void)
+{
+    static unsigned s_bad, s_spin_logged;
+    static uint32_t s_frame, s_n;
+    uint32_t td = MEM32(g_esp + 4u);
+    if (g_ebp != s_frame) { s_frame = g_ebp; s_n = 0; }
+    if (++s_n == 100000u && s_spin_logged++ < 5)
+        fprintf(stderr, "[USB] TD free called %u times in one walk (caller %08X, TD %08X)\n",
+                s_n, MEM32(g_esp), td);
+    if ((uint32_t)(td - MEM32(0x529F80u) - 0x1000u) >= 0x07FFEFE0u || td >= 0xFD000000u || (td & 0xFu)) {
+        if (s_bad++ < 20)
+            fprintf(stderr, "[USB] TD free of a pointer outside RAM (%08X, caller %08X): skipped (%u)\n",
+                    td, MEM32(g_esp), s_bad);
+        g_esp += 8u;                                   /* ret 4, as the routine would */
+        return;
+    }
+    s_usb_last_freed = td;
+    sub_0040FB2D_gen();
+}
+
 /* <<< mc3-web-port: minimap ghosts */
