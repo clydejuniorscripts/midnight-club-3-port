@@ -1399,6 +1399,34 @@ static void rc_pose(uint32_t veh, uint32_t car)
     g_ebx = ebx0; g_esi = esi0; g_edi = edi0; g_ebp = ebp0; g_esp = esp0; g_eax = eax0; g_ecx = ecx0; g_edx = edx0;
 }
 
+/* A real car's wheels (owner, 2026-11-12: "didn't have any tires"). The car's sim object VEH+8
+ * points to its four wheel objects at +0xD8/+0xDC/+0xE0/+0xE4 (vtable 0x4186C0). A wheel is drawn
+ * by its world matrix at +0x10 (rotation rows, position +0x34), which the sim writes as it steps
+ * -- and a real car's sim never steps, so the matrices kept the allocator's 0xCD fill and no wheel
+ * was drawn (the borrowed traffic car's wheels used to show through until 1f03c6a). The wheel's
+ * mounting point in the car's frame is at +0xE4 (x y z, from the model): posed here, the car's
+ * rotation and that point. (They don't spin or steer.) */
+static void rc_wheels(uint32_t veh, uint32_t car)
+{
+    static const uint32_t at[4] = { 0xD8u, 0xDCu, 0xE0u, 0xE4u };
+    uint32_t sim = ghost_va_ok(veh) ? MEM32(veh + 8u) : 0u;
+    float m[12];
+    int k, q;
+    if (!ghost_va_ok(sim)) return;
+    for (q = 0; q < 12; q++) m[q] = MEMF(car + 0xA0u + 4u * (uint32_t)q);
+    for (k = 0; k < 4; k++) {
+        uint32_t w = MEM32(sim + at[k]);
+        float lx, ly, lz;
+        if (!ghost_va_ok(w) || MEM32(w) != 0x004186C0u) continue;
+        lx = MEMF(w + 0xE4u); ly = MEMF(w + 0xE8u); lz = MEMF(w + 0xECu);
+        if (!isfinite(lx) || !isfinite(ly) || !isfinite(lz) || fabsf(lx) > 5.0f || fabsf(ly) > 5.0f || fabsf(lz) > 5.0f) continue;
+        for (q = 0; q < 9; q++) MEMF(w + 0x10u + 4u * (uint32_t)q) = m[q];
+        MEMF(w + 0x34u) = m[9]  + lx * m[0] + ly * m[3] + lz * m[6];
+        MEMF(w + 0x38u) = m[10] + lx * m[1] + ly * m[4] + lz * m[7];
+        MEMF(w + 0x3Cu) = m[11] + lx * m[2] + ly * m[5] + lz * m[8];
+    }
+}
+
 static int rc_name_ok(const char *s)
 {
     int k;
@@ -1548,6 +1576,7 @@ static void rc_frame(uint32_t mgr, float now)
             MEMF(car + 0xC8u) = s_car_cur[k][10] - s_ghosts.car_yoff + s_ghosts.rc_yoff;
             MEMF(car + 0xCCu) = s_car_cur[k][11];
             rc_pose(s_rc[r].veh, car);
+            rc_wheels(s_rc[r].veh, car);                     /* and its wheels where they go */
             car_put_far(c->veh);                             /* its traffic car out of sight */
             s_ghosts.rc_slot[k] = car;
             shown++;
