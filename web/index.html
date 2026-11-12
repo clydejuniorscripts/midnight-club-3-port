@@ -209,7 +209,7 @@
   const bootRep = { id: Math.random().toString(36).slice(2, 10), q: [], n: 0, done: false,
     sys: { cores: navigator.hardwareConcurrency || 0, memGB: navigator.deviceMemory || 0,
            ua: (navigator.userAgent.match(/(Chrome|Firefox|Edg|OPR)\/\d+/) || [''])[0], vis: '' } };
-  const BOOTREP_RX = /^\s*\[(BOOT|PLAY|NET|WEB|SAVES|JOIN|GHOST|CAR|FREEZE|THREADS|SOUND|TABS)]|PCRTC_START|joined room|first frame/;
+  const BOOTREP_RX = /^\s*\[(BOOT|PLAY|NET|WEB|SAVES|JOIN|GHOST|CAR|FREEZE|THREADS|SOUND|TABS|USB|LOAD|STUCK)]|PCRTC_START|joined room|first frame/;
   // during play too: errors, failed reads, the game's own warnings (black screens, stalls)
   const PLAYREP_RX = /abort|exception|unreachable|RuntimeError|ABI viol|unhandled|unimpl|FAILED|failed|missing|not found|cannot|error|ASSERT|Quitting|out of memory|\[KERNEL\] .*(Terminate|Bugcheck)|SetDisplayMode/i;
   function bootRepAdd(t) {
@@ -242,6 +242,31 @@
       log('[FREEZE] no new frame for ' + Math.round((now - since) / 1000) + ' s (frame ' + n + '); threads:');
       try { Module._web_threads_dump(); } catch (e) { log('[FREEZE] no thread dump: ' + e); }
     }, 2000); }
+  // Stuck-load watch: the garage-load hang (2026-11-12) keeps presenting frames -- empty ones,
+  // "0 draws" -- in game mode 5 with the game-flow manager ([0x51886C]) in its garage state, so
+  // the freeze watch above never fires. Frames still coming, 3+ slow frames with no draws and
+  // none with draws for 30 s: log the manager's fields and the threads, once per stall.
+  { let seen = 0, lastDraw = performance.now(), zeros = 0, said = false;
+    setInterval(() => {
+      const L = window.mc3log; if (!L) return;
+      if (seen > L.length) seen = 0;
+      for (; seen < L.length; seen++) {
+        const t = L[seen]; if (typeof t !== 'string' || !t.startsWith('[hitch]')) continue;
+        const m = / (\d+) draws/.exec(t); if (!m) continue;
+        if (+m[1] > 0) { lastDraw = performance.now(); zeros = 0; said = false; } else zeros++;
+      }
+      let mode = -1; try { mode = Module._web_game_mode(); } catch (_) { return; }
+      if (said || document.hidden || mode !== 5 || zeros < 3 || performance.now() - lastDraw < 30000) return;
+      said = true;
+      let f = '';
+      try { const mb = Module._web_mem_base() >>> 0, H = new Uint32Array(wasmMemory.buffer);
+            const rd = va => H[((mb + va) >>> 0) >>> 2] >>> 0, mgr = rd(0x51886C), w = [];
+            if (mgr >= 0x80000000 && mgr < 0x88000000) for (let i = 0; i < 16; i++) w.push(rd(mgr + 4 * i).toString(16));
+            f = 'manager ' + mgr.toString(16) + ': ' + w.join(' ') + ' | 51890C ' + rd(0x51890C).toString(16) + ' 495274 ' + rd(0x495274).toString(16);
+      } catch (e) { f = 'no read: ' + e; }
+      log('[STUCK] loading screen with nothing drawn for ' + Math.round((performance.now() - lastDraw) / 1000) + ' s (mode 5); ' + f + '; threads:');
+      try { Module._web_threads_dump(); } catch (_) {}
+    }, 5000); }
   // In-game reloads (Restart Cruise, Go to Garage, a new race): the game's loading-screen loop
   // runs (ghost table v6 +1084 ls_active, set by its wrapper) while the picture is black, which
   // looked like a dead game. The #reloading card covers it -- after the first boot only (the
