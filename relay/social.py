@@ -422,7 +422,7 @@ VX_PER_S = 80             # frames per second per speaker (50 is real time)
 
 
 def voice_frame(c, data):
-    """'VX', channel (0 room, 1 crew, 2 near), Opus: to the channel's audience, as 'VX', channel,
+    """'VX', channel (1 crew radio, 2 nearby; 0, the whole room, is refused), Opus: to the channel's audience, as 'VX', channel,
     the speaker's ghost id (u32), Opus. Muted players are dropped; the audience is worked out
     at most every 0.5 s per speaker."""
     if len(data) > VX_MAX:
@@ -437,7 +437,11 @@ def voice_frame(c, data):
         c.vx_mute = (now, bool(mute_of(c.pid)))
     if c.vx_mute[1]:
         return
-    ch = data[2] if data[2] in (0, 1, 2) else 0
+    # only Nearby (2) and Crew radio (1): voice to the whole room was taken out (owner, 2026-11-12:
+    # "only do proximity or crew radio voice chat"), and an old page asking for it is refused here
+    ch = data[2]
+    if ch not in (1, 2):
+        return
     t, lastch, aud = c.vx_aud
     if now - t > 0.5 or lastch != ch:
         if ch == 1:
@@ -451,8 +455,6 @@ def voice_frame(c, data):
                     p = _where(o)
                     if p and (p[0] - me[0]) ** 2 + (p[1] - me[1]) ** 2 <= 210.0 ** 2:
                         aud.append(o)
-        else:
-            aud = in_room(c.room)
         aud = [o for o in aud if o.pid != c.pid]
         c.vx_aud = (now, ch, aud)
     out = b"VX" + bytes([ch]) + struct.pack("<I", c.gid & 0xFFFFFFFF) + data[3:]
@@ -484,7 +486,9 @@ def rtc(c, m, kind):
     else:                                            # talk: who is talking on which channel
         if m.get("on") and mute_of(c.pid):
             fan([c], {"t": "sys", "text": "You are muted: voice is off for you."}); return
-        out["ch"] = m.get("ch") if m.get("ch") in ("room", "crew", "near") else "room"
+        if m.get("ch") not in ("crew", "near"):  # no room-wide voice (see voice_frame)
+            return
+        out["ch"] = m.get("ch")
         out["on"] = bool(m.get("on"))
     if to:                                           # one player: same room, or a crew mate anywhere
         fan([o for o in by_pid(to) if o.room == c.room or to in crew_pids], out)

@@ -334,7 +334,7 @@
       h += '<h3 class="sec">VOICE</h3>';
       h += '<div class="row"><label class="dim"><input type="checkbox" id="sxHear"' + (V && V.hear ? ' checked' : '') + '> Hear voice chat</label></div>';
       h += '<div class="row"><button data-op="voice" class="' + (V && V.on ? 'on' : '') + '">' + (V && V.on ? 'Mic on' : 'Mic off') + '</button>' +
-           '<select id="sxVch">' + [['near', 'Nearby (by distance)'], ['crew', 'Crew'], ['room', 'Everyone here']].map(([v, l]) => '<option value="' + v + '"' + (V && V.ch === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></div>';
+           '<select id="sxVch">' + [['near', 'Nearby (by distance)'], ['crew', 'Crew radio']].map(([v, l]) => '<option value="' + v + '"' + (V && V.ch === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></div>';
       h += '<div class="row dim">Hold <b style="color:#ffcf7a">N</b> to talk' + (V && V.peerCount() ? ' · heard ' + V.peerCount() + ' player' + (V.peerCount() === 1 ? '' : 's') + ' lately' : '') + '</div>';
       if (V && V.hear && V.ctx && V.ctx.state !== 'running') h += '<div class="note err">Sound is waiting for a click or key press.</div>';
       if (V && V.on) h += '<div class="row"><span class="dim">mic</span><span class="meter"><i id="sxMeter"></i></span></div>';
@@ -411,7 +411,9 @@
     const CHI = { room: 0, crew: 1, near: 2 }, CHB = ['room', 'crew', 'near'];
     const hasCodecs = typeof AudioEncoder === 'function' && typeof AudioDecoder === 'function';
     const V = S.voice = {
-      on: false, hear: lsGet('mc3.hear') !== '0', ch: ['near', 'crew', 'room'].includes(lsGet('mc3.voicech')) ? lsGet('mc3.voicech') : 'near',
+      // voice channels: Nearby (by distance) and Crew radio only -- no room-wide voice (owner, 2026-11-12);
+      // a saved 'room' (Everyone) lands on Nearby
+      on: false, hear: lsGet('mc3.hear') !== '0', ch: lsGet('mc3.voicech') === 'crew' ? 'crew' : 'near',
       talking: false, err: hasCodecs ? '' : 'Voice needs a current Chrome, Edge, Brave or Firefox.', speaking: new Map(), ctx: null, micStream: null,
       analyser: null, enc: null, node: null, sent: 0, got: 0, spk: new Map(),      // spk: gid -> { dec, gain, next, last, ch }
       audio() {                                           // the one AudioContext (48 kHz), resumed on a gesture
@@ -550,7 +552,7 @@
       closeChat(); if (S.voice && S.voice.on) S.voice.stop();
       log('[SOCIAL] banned #' + m.n + (m.reason ? ': ' + m.reason : ''));
     }
-    const CHN = { near: 'NEARBY', crew: 'CREW', room: 'EVERYONE' };
+    const CHN = { near: 'NEARBY', crew: 'CREW RADIO' };
     function renderTalk() {
       let h = '';
       if (V.talking) h += '<span class="me">🎙 ' + CHN[V.ch] + '</span>';
