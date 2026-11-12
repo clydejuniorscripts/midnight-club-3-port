@@ -309,11 +309,17 @@ def patched_js(p):
             'async function fetch(url,opt){'
             'var m=null;try{m=/\\/game\\/+(.+)$/.exec(new URL(url,self.location.href).pathname)}catch(_e){}'
             'var rng=opt&&opt.headers&&opt.headers.Range;'
-            'if(!m||!rng)return mc3fetch(url,opt);'
+            'if(!m)return mc3fetch(url,opt);'
             'try{'
             'if(!mc3man)mc3man=mc3fetch("/gc/%(v)s/manifest.bin").then(r=>r.ok?r.json():{}).catch(()=>({}));'
-            'var size=(await mc3man)[decodeURIComponent(m[1])];'
-            'if(size==null)return mc3fetch(url,opt);'
+            'var man=await mc3man,size=man[decodeURIComponent(m[1])];'
+            # A file the disc doesn't have: "not found" at once. It went to the host twice (the
+            # size check, then the whole file), with no time limit, and a player's game sat in
+            # NtCreateFile up to ~25 s over 8 such opens (2026-11-12, visit 0r72jy9z). The save
+            # folders (UDATA/TDATA/CACHE) aren't in the list and still go to the host.
+            'if(size==null){if(Object.keys(man).length&&!/^(udata|tdata|cache)\\//i.test(decodeURIComponent(m[1])))'
+            'return new Response(null,{status:404});return mc3fetch(url,opt)}'
+            'if(!rng)return mc3fetch(url,opt);'
             'if(opt.method==="HEAD")return{ok:true,headers:{has:()=>true,get:h=>h=="Content-Length"?String(size):"bytes"}};'
             'var r=/bytes=(\\d+)-(\\d+)/.exec(rng),CS=%(cs)d;if(!r)return mc3fetch(url,opt);'
             'var s=+r[1],e=Math.min(+r[2]+1,size);if(s%%CS||s>=e)return mc3fetch(url,opt);'
