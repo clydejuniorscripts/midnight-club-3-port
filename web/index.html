@@ -2575,9 +2575,17 @@
           // the garage. ~10 s at 30 fps, up to 60 s on a crawling machine.
           const fms = performance.now() - mc3frame.at < 4000 ? Math.max(33, mc3frame.ms) : 33;
           const t1 = vnow(), limit = Math.min(60000, Math.max(slowFrames() ? 20000 : 10000, 10000 * fms / 40));
+          let lastA = t1, againA = 0;
           for (let lastFull = t1; vnow() - t1 < limit && mc3h.mode() === 3;) {
             const s0 = performance.now();
             row = carRow(); if (row) { how = 'labels'; break; }
+            // The A that should open Arcade's screen can be lost at ~5 fps (2026-11-12, slow Brave:
+            // "no car row ... after 58 s" with the main menu still up). While the main menu's own
+            // cursor is still there, press A again (every ~15 frames, at least 3 s apart).
+            let menuUp = false; try { menuUp = !!st.cursorVA && cursorOk(mem(), st.cursorVA) && movieVar('currentselection') === 1; } catch (_) {}
+            if (menuUp && againA < 4 && vnow() - lastA > Math.max(3000, 15 * fms)) {
+              againA++; lastA = vnow(); log('[CAR] still on the main menu: pressing A for Arcade again (' + againA + ')'); await mc3h.A(); continue;
+            }
             if (vnow() - lastFull > 2000) { lastFull = vnow(); full++; row = carRow(VA0, VA1); if (row) { how = 'whole heap'; break; } }
             scanMs = Math.max(scanMs, performance.now() - s0);
             await sl(100);
